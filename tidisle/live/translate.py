@@ -9,7 +9,7 @@ from typing import Callable, Optional
 import httpx
 
 from .http_util import make_client
-from wisland.services.usage import record_usage
+from tidisle.services.usage import record_usage
 
 OnDelta = Optional[Callable[[str], None]]
 

@@ -107,7 +107,7 @@ class Backdrop(QtCore.QObject):
         self._interval = 0.1
         self._wake = threading.Event()
         self._stop = False
-        self._thread = threading.Thread(target=self._run, name="wisland-glass", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="tidisle-glass", daemon=True)
         # 参与屏幕捕获时：只在自己截取背景的那一瞬间把灵动岛排除，截完立即恢复
         self.hwnd = 0
         self.self_exclude = False

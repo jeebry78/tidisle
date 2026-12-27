@@ -57,7 +57,7 @@ class UsagePage(Page):
             return
         def tokens():
             inputs, outputs = token_totals()
-            return f"Wisland 已记录 {inputs + outputs:,} tokens · 输入 {inputs:,} · 输出 {outputs:,}"
+            return f"Tidisle 已记录 {inputs + outputs:,} tokens · 输入 {inputs:,} · 输出 {outputs:,}"
 
         def session():
             count = latest_session_tokens()

@@ -11,8 +11,8 @@ from ..core.config import cfg, expand
 
 
 class _LiveConfig:
-    """给 Pipeline / Translator 用的配置适配器：读 wisland config.json 的 live.* 节，
-    翻译 Key 与 wisland 翻译页共用（translate.api_key，或 translate.import_from 指向的译声配置）。"""
+    """给 Pipeline / Translator 用的配置适配器：读 tidisle config.json 的 live.* 节，
+    翻译 Key 与 tidisle 翻译页共用（translate.api_key，或 translate.import_from 指向的译声配置）。"""
 
     def get(self, path: str, default=None):
         if path == "translate.api_key":
@@ -59,7 +59,7 @@ class LiveService(QtCore.QObject):
         self._dl = None
         # numpy / sherpa-onnx 导入要 0.5s 以上：启动后在后台预先导入，点「开始聆听」时不卡界面
         from ..core.bg import run_bg
-        run_bg(lambda: __import__("wisland.live.pipeline"))
+        run_bg(lambda: __import__("tidisle.live.pipeline"))
 
     def available(self) -> tuple[bool, str]:
         from .paths import MODELS

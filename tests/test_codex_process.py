@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from wisland.services import usage
+from tidisle.services import usage
 
 
 @unittest.skipUnless(os.name == "nt", "Windows CLI discovery and process handling")

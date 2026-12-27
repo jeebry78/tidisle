@@ -242,7 +242,7 @@ class Pipeline(QtCore.QThread):
         """两个角色能不能共用同一份模型实例：同名、而且是 sherpa 系离线模型才行。"""
         if a != b:
             return False
-        # wisland 只带 Parakeet（sherpa 离线模型），可以共用
+        # tidisle 只带 Parakeet（sherpa 离线模型），可以共用
         return True
 
     def _preload_final(self) -> None:

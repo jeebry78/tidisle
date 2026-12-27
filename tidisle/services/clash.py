@@ -22,8 +22,8 @@ from urllib.parse import quote
 import httpx
 from PySide6 import QtCore
 
-from wisland.core.bg import launch, run_bg, ui
-from wisland.core.config import cfg, expand
+from tidisle.core.bg import launch, run_bg, ui
+from tidisle.core.config import cfg, expand
 
 PIPE_DIR = "\\\\.\\pipe\\"
 INET_KEY = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
@@ -197,7 +197,7 @@ class ClashService(QtCore.QObject):
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="wisland-clash", daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="tidisle-clash", daemon=True)
         self._thread.start()
 
     def stop(self):

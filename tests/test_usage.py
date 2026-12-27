@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wisland.services.usage import (balance_text, format_limits, latest_session_tokens,
+from tidisle.services.usage import (balance_text, format_limits, latest_session_tokens,
                                    record_usage, token_totals)
 
 
@@ -38,7 +38,7 @@ class StreamUsageTests(unittest.TestCase):
     def test_live_counts_the_final_snapshot_once_and_resets_between_calls(self):
         import httpx
         from unittest.mock import patch
-        from wisland.live.translate import Translator
+        from tidisle.live.translate import Translator
 
         data = [
             {"choices": [{"delta": {"content": "译文"}}]},
@@ -52,8 +52,8 @@ class StreamUsageTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, httpx.Client(transport=httpx.MockTransport(reply)) as client:
             db = Path(folder) / "usage.db"
-            with patch("wisland.live.translate._client", return_value=client), patch(
-                "wisland.live.translate.record_usage", side_effect=lambda b, u: record_usage(b, u, db)
+            with patch("tidisle.live.translate._client", return_value=client), patch(
+                "tidisle.live.translate.record_usage", side_effect=lambda b, u: record_usage(b, u, db)
             ):
                 translator = Translator({"translate.api_key": "test"})
                 self.assertEqual(translator.translate("日本語", []), "译文")
@@ -66,7 +66,7 @@ class StreamUsageTests(unittest.TestCase):
     def test_text_translation_records_final_usage_chunk_with_empty_choices(self):
         import httpx
         from unittest.mock import patch
-        from wisland.services.translate import TranslateService
+        from tidisle.services.translate import TranslateService
 
         def reply(request):
             self.assertTrue(json.loads(request.content)["stream_options"]["include_usage"])
@@ -82,8 +82,8 @@ class StreamUsageTests(unittest.TestCase):
             finished = []
             service.finished.connect(lambda rid, out: finished.append((rid, out)))
             with patch.object(service, "_settings", return_value=("test", "https://api.deepseek.com", "model")), \
-                 patch.object(service, "_http", return_value=client), patch("wisland.services.translate.ui"), \
-                 patch("wisland.services.translate.record_usage", side_effect=lambda b, u: record_usage(b, u, db)):
+                 patch.object(service, "_http", return_value=client), patch("tidisle.services.translate.ui"), \
+                 patch("tidisle.services.translate.record_usage", side_effect=lambda b, u: record_usage(b, u, db)):
                 service._work(1, "こんにちは")
             self.assertEqual(finished, [(1, "你好")])
             self.assertEqual(token_totals(db), (12, 2))

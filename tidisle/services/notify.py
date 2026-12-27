@@ -22,8 +22,8 @@ from pathlib import Path
 
 from PySide6 import QtCore
 
-from wisland.core.bg import launch, run_bg, ui
-from wisland.core.config import cfg, expand
+from tidisle.core.bg import launch, run_bg, ui
+from tidisle.core.config import cfg, expand
 
 WPN_DB = os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db")
 POLL_MS = 1500

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""在 wisland 里直接下载实时字幕模型（约 630MB），不用另开命令行。
+"""在 tidisle 里直接下载实时字幕模型（约 630MB），不用另开命令行。
 
 - 依次尝试 HF_ENDPOINT 环境变量、huggingface.co、hf-mirror.com（国内镜像）
 - 有系统代理（Clash 等）时先走代理，失败再直连
@@ -54,7 +54,7 @@ def _urls(repo: str, name: str) -> list[str]:
 
 def _clients() -> list[httpx.Client]:
     t = httpx.Timeout(20.0, connect=8.0)
-    hdr = {"User-Agent": "wisland"}
+    hdr = {"User-Agent": "Tidisle"}
     out = []
     px = system_proxy()
     if px:
@@ -80,7 +80,7 @@ class ModelDownloader(QtCore.QObject):
         if self.running:
             return
         self._cancel.clear()
-        self._thread = threading.Thread(target=self._run, name="wisland-models", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="tidisle-models", daemon=True)
         self._thread.start()
 
     def cancel(self):

@@ -14,8 +14,8 @@ import traceback
 
 from PySide6 import QtCore, QtGui
 
-from wisland.core.config import cfg
-from wisland.services.netease import NeteaseLog
+from tidisle.core.config import cfg
+from tidisle.services.netease import NeteaseLog
 
 try:
     from winrt.windows.media.control import (
@@ -123,7 +123,7 @@ class MediaService(QtCore.QObject):
             self.changed.emit(dict(self.state))
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="wisland-media", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="tidisle-media", daemon=True)
         self._thread.start()
 
     def stop(self):

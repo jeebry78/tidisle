@@ -12,8 +12,8 @@ from ctypes import wintypes as W
 
 from PySide6 import QtCore, QtGui
 
-from wisland.core.bg import run_hidden, ui
-from wisland.core.config import cfg, expand
+from tidisle.core.bg import run_hidden, ui
+from tidisle.core.config import cfg, expand
 
 
 # ======================================================================
@@ -362,7 +362,7 @@ class BrightnessService(QtCore.QObject):
         super().__init__(parent)
         ui(lambda: None)   # 确保 bg 的 _Invoker 在主线程创建（它是惰性创建的）
         self.monitors: list[dict] = []
-        self._exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wisland-bright",
+        self._exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tidisle-bright",
                                         initializer=_init_worker)
         self._wmi = _Wmi()
         self._pending: dict = {}      # id 或 None(全部) -> value
@@ -517,7 +517,7 @@ class BrightnessService(QtCore.QObject):
 
         def go():
             if not self._twinkle_running():
-                from wisland.core.bg import launch
+                from tidisle.core.bg import launch
                 launch(self._twinkle_exe())
                 self._twinkle_state = (0.0, False)
         self._submit(go)

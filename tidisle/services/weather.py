@@ -25,8 +25,8 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from PySide6 import QtCore
 
-from wisland.core.bg import run_bg, ui
-from wisland.core.config import cfg
+from tidisle.core.bg import run_bg, ui
+from tidisle.core.config import cfg
 
 API = "https://api.openweathermap.org/data/2.5"
 OM_API = "https://api.open-meteo.com/v1/forecast"

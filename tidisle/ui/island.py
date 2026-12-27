@@ -217,7 +217,7 @@ class Island(QtWidgets.QWidget):
     def __init__(self, pages: list, peak_fn=None):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint)
-        self.setWindowTitle("wisland")
+        self.setWindowTitle("Tidisle")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setMouseTracking(True)

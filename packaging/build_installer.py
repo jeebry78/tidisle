@@ -43,8 +43,8 @@ def prepare_runtime(runtime, embed_zip):
 
 def copy_application(payload):
     sources = [ROOT / file for file in ("run.pyw", "LICENSE", "README.md", "config.example.json",
-                                         "scripts/download_models.py", "wisland/live/LICENSE-YishengTranslator.txt")]
-    sources.extend((ROOT / "wisland").rglob("*.py"))
+                                         "scripts/download_models.py", "tidisle/live/LICENSE-YishengTranslator.txt")]
+    sources.extend((ROOT / "tidisle").rglob("*.py"))
     for source in sources:
         dest = payload / source.relative_to(ROOT)
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -88,7 +88,7 @@ def main():
     if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
         parser.error("Expected a three-part version number")
     args.output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="wisland-build-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="tidisle-build-") as scratch:
         work = Path(scratch)
         payload = work / "payload"
         embed_zip = args.embed_zip

@@ -16,8 +16,8 @@ import unicodedata
 import httpx
 from PySide6 import QtCore
 
-from wisland.core.bg import run_bg, ui
-from wisland.core.config import cfg
+from tidisle.core.bg import run_bg, ui
+from tidisle.core.config import cfg
 
 API = "https://music.163.com/api"
 HEADERS = {"Referer": "https://music.163.com/", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -153,7 +153,7 @@ class LyricsService(QtCore.QObject):
             return None
         params = {"track_name": m["title"], "artist_name": artist}
         response = self._client.get("https://lrclib.net/api/search", params=params,
-                                    headers={"User-Agent": "Wisland (https://github.com/AsamiAkito/wisland)",
+                                    headers={"User-Agent": "Tidisle",
                                              "Referer": "https://lrclib.net/"})
         response.raise_for_status()
         matches = []

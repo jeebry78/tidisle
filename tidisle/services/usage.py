@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import psutil
 
-from wisland.core.config import DATA_DIR
+from tidisle.core.config import DATA_DIR
 
 DATABASE = DATA_DIR / "usage.sqlite3"
 DEEPSEEK = "https://api.deepseek.com"
@@ -184,7 +184,7 @@ def codex_limits():
             proc.stdin.write(json.dumps(message) + "\n")
             proc.stdin.flush()
         try:
-            send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "wisland", "version": "1"}}})
+            send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "tidisle", "version": "1"}}})
             for line in proc.stdout:
                 msg = json.loads(line)
                 if msg.get("id") not in (1, 2):

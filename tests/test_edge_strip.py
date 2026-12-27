@@ -3,9 +3,9 @@ from unittest.mock import patch
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from wisland.core.config import cfg
-from wisland.ui.island import Island
-from wisland.ui.pages.base import Page
+from tidisle.core.config import cfg
+from tidisle.ui.island import Island
+from tidisle.ui.pages.base import Page
 
 
 class EdgeStripTests(unittest.TestCase):
@@ -37,7 +37,7 @@ class EdgeStripTests(unittest.TestCase):
                     self.assertFalse(island._inside(outside + island._win_origin))
                     center = bounds.center().toPoint() + island._win_origin
                     with patch.object(QtGui.QCursor, "pos", return_value=center), \
-                            patch("wisland.ui.island.user32.GetAsyncKeyState", return_value=0):
+                            patch("tidisle.ui.island.user32.GetAsyncKeyState", return_value=0):
                         island._poll_hover()
                         island._poll_hover()
                     self.assertTrue(island.expanded)

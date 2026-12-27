@@ -2,7 +2,7 @@ import unittest
 
 import httpx
 
-from wisland.services.lyrics import LyricsService
+from tidisle.services.lyrics import LyricsService
 
 
 TRACK = {"app_name": "Spotify", "title": "富士山下", "artist": "Eason Chan",

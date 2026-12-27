@@ -16,8 +16,8 @@ from ctypes import wintypes
 
 from PySide6 import QtCore, QtGui
 
-from wisland.core.bg import run_bg, ui
-from wisland.core.config import DATA_DIR, cfg
+from tidisle.core.bg import run_bg, ui
+from tidisle.core.config import DATA_DIR, cfg
 
 CLIPS_DIR = DATA_DIR / "clips"
 STORE_PATH = DATA_DIR / "clipboard.json"

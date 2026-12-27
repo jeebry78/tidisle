@@ -89,7 +89,7 @@ class MailCheckService(QtCore.QObject):
             # 部分服务商（163）要求先发送客户端 ID
             try:
                 imaplib.Commands.setdefault("ID", ("AUTH", "SELECTED", "NONAUTH"))
-                m._simple_command("ID", '("name" "wisland" "version" "1.0")')
+                m._simple_command("ID", '("name" "tidisle" "version" "1.0")')
             except Exception:  # noqa: BLE001
                 pass
             m.select("INBOX", readonly=True)

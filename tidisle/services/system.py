@@ -14,7 +14,7 @@ from ctypes import wintypes as W
 
 from PySide6 import QtCore, QtGui
 
-from wisland.core.bg import launch, run_hidden, ui
+from tidisle.core.bg import launch, run_hidden, ui
 
 
 def _decode(data: bytes) -> str:
@@ -72,7 +72,7 @@ class RadioService(QtCore.QObject):
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="wisland-radio", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="tidisle-radio", daemon=True)
         self._thread.start()
 
     def stop(self):
@@ -605,7 +605,7 @@ class WindowService(QtCore.QObject):
         h = self.find_app_window(exe)
         if h and self.activate(h):
             return True
-        from wisland.core.config import cfg
+        from tidisle.core.config import cfg
         hk = (cfg.get("apps.restore_hotkey") or {}).get(exe.lower())
         if hk and self._process_running(exe) and send_hotkey(hk):
             QtCore.QTimer.singleShot(600, lambda: self._focus_later(exe, hk))
@@ -790,7 +790,7 @@ class PerfService(QtCore.QObject):
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="wisland-perf", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="tidisle-perf", daemon=True)
         self._thread.start()
 
     def stop(self):

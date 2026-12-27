@@ -22,8 +22,8 @@ from typing import Callable
 import httpx
 from PySide6 import QtCore
 
-from wisland.core.bg import run_bg, ui
-from wisland.core.config import DATA_DIR, cfg
+from tidisle.core.bg import run_bg, ui
+from tidisle.core.config import DATA_DIR, cfg
 
 CN_TZ = _dt.timezone(_dt.timedelta(hours=8))  # 中国无夏令时，固定 UTC+8
 ALERT_PATH = DATA_DIR / "stock_alerts.json"

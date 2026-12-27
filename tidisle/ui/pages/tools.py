@@ -596,7 +596,7 @@ class WordbookView(QtWidgets.QWidget):
     def _export(self):
         import time as _t
         from pathlib import Path
-        default = Path.home() / "Desktop" / f"wisland单词本_{_t.strftime('%Y%m%d_%H%M')}.apkg"
+        default = Path.home() / "Desktop" / f"Tidisle单词本_{_t.strftime('%Y%m%d_%H%M')}.apkg"
         isl = self.ctx.island
         if isl:
             isl.locks.add("dialog")

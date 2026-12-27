@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""wisland 入口：创建服务、页面、灵动岛，把信号连成"活动"提示。"""
+"""Tidisle 入口：创建服务、页面、灵动岛，把信号连成"活动"提示。"""
 from __future__ import annotations
 
 import os
@@ -70,7 +70,7 @@ def _G():
 def _registered_autostart() -> str:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            return winreg.QueryValueEx(k, "wisland")[0]
+            return winreg.QueryValueEx(k, "tidisle")[0]
     except OSError:
         return ""
 
@@ -84,12 +84,12 @@ def _autostart_cmd() -> str:
     if pyw.is_file():
         return f'"{pyw}" -B "{ROOT / "run.pyw"}"'
     wscript = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "wscript.exe")
-    return f'"{wscript}" "{ROOT / "wisland.vbs"}"'
+    return f'"{wscript}" "{ROOT / "tidisle.vbs"}"'
 
 
 def fix_autostart():
     """旧版本直接用 .venv/Scripts/pythonw.exe 自启：在 uv 创建的环境里会弹出终端窗口，
-    关掉窗口灵动岛也会退出。检测到旧的命令就改成通过 wisland.vbs 启动。"""
+    关掉窗口灵动岛也会退出。检测到旧的命令就改成通过 tidisle.vbs 启动。"""
     cur = _registered_autostart().casefold()
     old_python = str(ROOT / ".venv" / "Scripts" / "pythonw.exe").casefold()
     if old_python in cur and str(ROOT / "run.pyw").casefold() in cur:
@@ -102,10 +102,10 @@ def fix_autostart():
 def set_autostart(on: bool):
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if on:
-            winreg.SetValueEx(k, "wisland", 0, winreg.REG_SZ, _autostart_cmd())
+            winreg.SetValueEx(k, "tidisle", 0, winreg.REG_SZ, _autostart_cmd())
         elif autostart_enabled():
             try:
-                winreg.DeleteValue(k, "wisland")
+                winreg.DeleteValue(k, "tidisle")
             except OSError:
                 pass
 
@@ -114,13 +114,13 @@ def main():
     QtCore.QCoreApplication.setAttribute(QtCore.Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings)
     app = QtWidgets.QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setApplicationName("wisland")
+    app.setApplicationName("Tidisle")
     bg.init()
 
-    lock = QtCore.QLockFile(str(DATA_DIR / "wisland.lock"))
+    lock = QtCore.QLockFile(str(DATA_DIR / "tidisle.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
-        print("wisland 已在运行")
+        print("Tidisle 已在运行")
         return 0
     fix_autostart()
 
@@ -395,7 +395,40 @@ def main():
         ctx.weather.refresh()
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
 
+    settings_win = None
+
+    def open_settings():
+        nonlocal settings_win
+        if settings_win is not None:
+            settings_win.showNormal()
+            settings_win.raise_()
+            settings_win.activateWindow()
+            return
+        from .ui.settings_window import SettingsWindow
+
+        win = SettingsWindow(
+            island,
+            pages,
+            on_page_toggle=set_page_enabled,
+            on_reload=reload_cfg,
+            autostart_enabled=autostart_enabled,
+            set_autostart=set_autostart,
+        )
+        settings_win = win
+
+        def cleanup(*_):
+            nonlocal settings_win
+            if settings_win is win:
+                settings_win = None
+
+        win.finished.connect(cleanup)
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
     def build_menu(menu: QtWidgets.QMenu):
+        menu.addAction("设置…").triggered.connect(open_settings)
+        menu.addSeparator()
         pm = menu.addMenu("显示页面")
         for page in pages:
             if page.key != "home":
@@ -425,7 +458,7 @@ def main():
         a.triggered.connect(lambda: set_autostart(not autostart_enabled()))
         menu.addAction("打开数据目录").triggered.connect(lambda: os.startfile(str(DATA_DIR)))  # noqa: S606
         menu.addSeparator()
-        menu.addAction("退出 wisland").triggered.connect(app.quit)
+        menu.addAction("退出 Tidisle").triggered.connect(app.quit)
 
     def show_menu(pos):
         m = styled_menu(island)
@@ -469,10 +502,10 @@ def main():
     home.a_pt.set_on(island.passthrough(), None, "可穿透")
     if island.passthrough():
         compact.set_view("pet")
-    island.nav.add_right_button(G.GEAR, "设置", lambda: show_menu(QtGui.QCursor.pos()))
+    island.nav.add_right_button(G.GEAR, "设置", open_settings)
 
     tray = QtWidgets.QSystemTrayIcon(QtGui.QIcon(glyph_pixmap(G.APPS, 32, QtGui.QColor("#4f8cff"))), app)
-    tray.setToolTip("wisland 灵动岛")
+    tray.setToolTip("Tidisle 灵动岛")
     tmenu = QtWidgets.QMenu()
     def foreground_island():
         island.set_fullscreen_hidden(False)

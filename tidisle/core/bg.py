@@ -9,7 +9,7 @@ from typing import Callable
 
 from PySide6 import QtCore
 
-_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wisland")
+_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="tidisle")
 
 CREATE_NO_WINDOW = 0x08000000
 

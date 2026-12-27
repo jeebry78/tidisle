@@ -18,9 +18,9 @@ import time
 import httpx
 from PySide6 import QtCore
 
-from wisland.core.bg import launch, run_bg, ui
-from wisland.core.config import DATA_DIR, cfg, expand
-from wisland.services.usage import balance_text, record_usage
+from tidisle.core.bg import launch, run_bg, ui
+from tidisle.core.config import DATA_DIR, cfg, expand
+from tidisle.services.usage import balance_text, record_usage
 
 HISTORY_PATH = DATA_DIR / "translate_history.json"
 HISTORY_MAX = 30

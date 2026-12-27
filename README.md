@@ -1,4 +1,4 @@
-# Wisland · Windows 液态灵动岛
+# Tidisle · Windows 液态灵动岛
 
 贴在屏幕边缘的液态毛玻璃胶囊，悬停弹性展开。Windows 10 / 11，Python + PySide6。
 
@@ -6,21 +6,20 @@
 
 ## Windows 安装与卸载
 
-Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito/wisland/releases/latest) 下载 `wisland-版本号-windows-x64-setup.exe`。安装包自带 Python 和运行依赖。安装完成后从开始菜单启动 Wisland，实时字幕的语音模型在首次使用时下载。
+Windows 10 / 11 x64 用户可从源码运行，或使用 `packaging/build_installer.py` 构建 `tidisle-版本号-windows-x64-setup.exe`。安装包自带 Python 和运行依赖。安装完成后从开始菜单启动 Tidisle，实时字幕的语音模型在首次使用时下载。
 
-卸载时先从托盘右键菜单退出 Wisland，再打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 Wisland，选择「卸载」。安装目录内的 `config.json`、`data` 和 `models` 会保留，方便重装后继续使用。默认目录是 `%LOCALAPPDATA%\Programs\Wisland`。
+卸载时先从托盘右键菜单退出 Tidisle，再打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 Tidisle，选择「卸载」。安装目录内的 `config.json`、`data` 和 `models` 会保留，方便重装后继续使用。默认目录是 `%LOCALAPPDATA%\Programs\Tidisle`。
 
 ### 从源码运行
 
 1. 安装 **Python 3.10 或更新版本**：<https://www.python.org/downloads/windows/>
    （安装时勾选 **Add python.exe to PATH**）
-2. 下载本项目：右侧 **Releases** 里下载 `wisland-x.y.z.zip` 并解压
-   （或 `git clone https://github.com/AsamiAkito/wisland.git`）。
+2. 下载本项目源码并解压（或从本项目的代码仓库克隆）。
    路径里最好不要有特殊字符。
 3. 双击 **`setup.bat`**：自动创建 `.venv`、补齐 pip、安装依赖（PyPI 连不上时自动改用清华镜像），需要几分钟。
-4. 双击 **`wisland.vbs`** 启动。还没运行过 `setup.bat` 时，它会提示并帮你运行。
+4. 双击 **`tidisle.vbs`** 启动。还没运行过 `setup.bat` 时，它会提示并帮你运行。
 
-开机自启：右键灵动岛 → 开机自启。
+开机自启：在 Tidisle 的「设置」窗口中开启。
 
 卸载源码版时，先取消「开机自启」并从托盘退出。如果要保留设置、单词本或模型，先备份 `config.json`、`data` 和 `models`，然后删除解压出的项目文件夹。
 
@@ -38,18 +37,32 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito
 - **控制**：音量、亮度、WLAN、蓝牙（不读取 Wi-Fi 名称，因此不会触发 Windows 的位置访问）；检测到 Clash Verge 时显示代理控制
 - **剪贴板**：最近 10 条文字 / 图片，点击复制
 - **翻译**：日译中；实时字幕（系统声音 → 日语识别 → 翻译），滚轮上翻查看历史，点词查词，加入单词本并同步到 Anki
-- **用量**：查看 DeepSeek API 账户余额、Wisland 文本翻译和实时字幕累计收到的输入与输出 token。计数从启用此版本起累积，只计入官方接口返回用量的请求。Codex 显示最近本机会话的 token，以及当前登录账户的剩余额度、重置时间和接口提供的点数。
+- **用量**：查看 DeepSeek API 账户余额、Tidisle 文本翻译和实时字幕累计收到的输入与输出 token。计数从启用此版本起累积，只计入官方接口返回用量的请求。Codex 显示最近本机会话的 token，以及当前登录账户的剩余额度、重置时间和接口提供的点数。
 - **主题**：深色 / 浅色 / 胭脂撞色 / 晴空渐变
+- **设置窗口**：展开灵动岛后点击右上角的齿轮，打开独立的液态玻璃设置窗口；右键菜单顶部也新增了「设置…」入口
 
-操作：悬停展开（停在上次看的页面），鼠标离开收起；**双击**灵动岛切换「长关」（不再自动展开）；右键打开菜单（主题、展开方式、可穿透、编辑配置等）。
+操作：悬停展开（停在上次看的页面），鼠标离开收起；**双击**灵动岛切换「长关」（不再自动展开）；展开时点击右上角齿轮直接打开独立设置窗口；右键打开完整菜单（设置…、主题、展开方式、可穿透、编辑配置等）。
 
 - **跨屏拖动**：从收起的胶囊或展开后的导航栏空白处按住拖动，在目标显示器上松手。灵动岛记住显示器、吸附边和位置。
-- **显示页面**：右键灵动岛或托盘图标，打开「显示页面」勾选要保留的标签。取消股票页也会停止行情刷新和涨跌提醒。
+- **显示页面**：在设置窗口的「页面显示」中勾选，也可从右键菜单或托盘菜单的「显示页面」进入。取消股票页也会停止行情刷新和涨跌提醒。
 - **唤醒窗口**：右键托盘图标，选择「唤醒灵动岛」或在「唤醒应用窗口」里选择任务栏窗口。已缩到托盘的应用可在 `apps.restore_hotkey` 配置进程名和该应用的显示窗口热键。
+
+## 设置窗口
+
+展开灵动岛后点击右上角齿轮即可打开独立设置窗口。开启可穿透后，可通过 **右键灵动岛 →「设置…」** 或托盘菜单进入；原右键菜单完整保留，仅在顶部新增「设置…」一项。
+
+<p align="center"><img src="docs/settings.webp" width="760"></p>
+
+- **外观**：自动、浅色、深色、胭脂、晴空
+- **灵动岛**：展开方式、极简细边、可穿透、参与截图、全屏时隐藏
+- **页面显示**：选择导航栏中显示的标签页
+- **系统**：开机自启、打开数据目录、编辑配置文件、重新加载配置
+
+所有修改即时生效并写回 `config.json`；再次打开窗口或从其他入口修改设置后，窗口会自动同步当前状态。
 
 ## 可选设置
 
-配置文件是 `config.json`（首次启动自动生成；右键灵动岛 → 编辑配置，改完后右键 → 重新加载配置）。
+配置文件是 `config.json`（首次启动自动生成；可在设置窗口的「系统」中编辑并重新加载，也可右键灵动岛 → 编辑配置 / 重新加载配置）。
 
 | 功能 | 需要什么 |
 | --- | --- |
@@ -64,7 +77,7 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito
 
 ## 常见问题
 
-- **双击 vbs 报错 80070002 / 没反应 / No module named 'PySide6'**：依赖没装进 `.venv`，运行 `setup.bat`（不要用全局的 `pip install`）；还不行就删掉 `.venv` 文件夹再运行一次。日志在 `data\wisland.log`。
+- **双击 vbs 报错 80070002 / 没反应 / No module named 'PySide6'**：依赖没装进 `.venv`，运行 `setup.bat`（不要用全局的 `pip install`）；还不行就删掉 `.venv` 文件夹再运行一次。日志在 `data\tidisle.log`。
 - **实时字幕没反应**：第一次使用要先下载模型，按钮旁会显示下载进度；下载失败时检查网络 / 代理后再点一次，会接着下载。没有填 DeepSeek Key 时只显示日语、不翻译。
 - **setup.bat 提示找不到 Python**：装 Python 时没勾选 Add to PATH；重新运行安装程序选 Modify 勾上即可。
 - **没显示正在播放 / 没有歌词**：网易云无需设置（读取它的本地日志）；QQ 音乐需在 设置 → 常规设置 中勾选「显示系统媒体传输控制(SMTC)」。没有接入系统媒体控件的播放器，播放按钮会改发键盘媒体键。同步歌词取决于网易云和 LRCLIB 是否收录了匹配版本。
@@ -93,3 +106,5 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito
 ---
 
 实时字幕与单词本流水线移植自 [YishengTranslator-White](https://github.com/kayson-39/YishengTranslator-White)（MIT）。MIT License.
+
+Tidisle 基于 [Wisland](https://github.com/AsamiAkito/wisland) v1.3.0（MIT，Copyright (c) 2026 wisland contributors）修改；原项目的版权与 MIT 许可声明保留在 `LICENSE` 中。
