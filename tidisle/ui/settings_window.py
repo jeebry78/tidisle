@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import os
-import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..core.changelog import find_changelog, load_changelog, plain_changes, release_changes
 from ..core.config import CONFIG_PATH, DATA_DIR, cfg
+from ..services.updater import RELEASES_URL, UPDATE_OWNER, UPDATE_REPO, UpdateService
+from .branding import app_icon
 from .glass import Backdrop
 from .theme import G, THEME_NAMES, W, icon_font, theme, ui_font
 from .widgets import (
@@ -22,7 +24,6 @@ from .widgets import (
     ScrollArea,
     Segmented,
     Themed,
-    glyph_pixmap,
     painter,
 )
 
@@ -76,6 +77,20 @@ class _GlyphBadge(QtWidgets.QWidget, Themed):
         p.end()
 
 
+class _BrandBadge(QtWidgets.QWidget):
+    """Tidisle 品牌图标（设置窗口标题栏与托盘共用一套资源）。"""
+
+    def __init__(self, size: int = 32, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        app_icon().paint(p, self.rect())
+        p.end()
+
+
 class _Divider(QtWidgets.QWidget, Themed):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -104,6 +119,99 @@ class _SegmentedField(Segmented):
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         p.end()
         super().paintEvent(e)
+
+
+class _WrappedLabel(QtWidgets.QWidget, Themed):
+    """可自动换行并按宽度计算高度的文字，用于更新日志等多行内容。"""
+
+    def __init__(self, text: str = "", px: float = 12, level: int = 2, parent=None):
+        super().__init__(parent)
+        self._text = text or ""
+        self._font = ui_font(px, W.Normal)
+        self._level = level
+        policy = QtWidgets.QSizePolicy(
+            QtWidgets.QSizePolicy.Policy.Expanding,
+            QtWidgets.QSizePolicy.Policy.Minimum,
+        )
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        self._hook_theme()
+
+    def setText(self, text: str):
+        text = text or ""
+        if text != self._text:
+            self._text = text
+            self.updateGeometry()
+            self.update()
+
+    def text(self) -> str:
+        return self._text
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._height_for(max(1, width))
+
+    def _height_for(self, width: int) -> int:
+        fm = QtGui.QFontMetrics(self._font)
+        rect = fm.boundingRect(
+            QtCore.QRect(0, 0, max(1, width), 1_000_000),
+            int(Qt.TextFlag.TextWordWrap),
+            self._text or " ",
+        )
+        return rect.height() + 4
+
+    def sizeHint(self):
+        width = self.width() if self.width() > 20 else 520
+        return QtCore.QSize(120, self._height_for(width))
+
+    def minimumSizeHint(self):
+        # 实际高度由 heightForWidth 按当前宽度计算；这里不能按 80px 宽估算，
+        # 否则多行文字会把滚动区域的最小高度撑大，出现不必要的滚动条。
+        return QtCore.QSize(80, 0)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        p.setFont(self._font)
+        color = theme.text() if self._level == 1 else theme.text2() if self._level == 2 else theme.text3()
+        p.setPen(color)
+        p.drawText(
+            self.rect(),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap),
+            self._text,
+        )
+        p.end()
+
+
+class _ProgressBar(QtWidgets.QWidget, Themed):
+    """极细主题色进度条。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.value = 0.0
+        self.setFixedHeight(8)
+        self.setMinimumWidth(120)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        self._hook_theme()
+
+    def setValue(self, value: float):
+        value = max(0.0, min(1.0, float(value)))
+        if value != self.value:
+            self.value = value
+            self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect())
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.track())
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        if self.value > 0:
+            fill = QtCore.QRectF(r.x(), r.y(), max(r.height(), r.width() * self.value), r.height())
+            p.setBrush(theme.accent)
+            p.drawRoundedRect(fill, r.height() / 2, r.height() / 2)
+        p.end()
 
 
 class _NavButton(QtWidgets.QAbstractButton, Themed):
@@ -157,9 +265,19 @@ class _AccentButton(QtWidgets.QAbstractButton, Themed):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setFixedHeight(34)
-        fm = QtGui.QFontMetrics(ui_font(12.5, W.DemiBold))
-        self.setFixedWidth(max(92, fm.horizontalAdvance(text) + 42 + (20 if glyph else 0)))
+        self._fit()
         self._hook_theme()
+
+    def _fit(self):
+        fm = QtGui.QFontMetrics(ui_font(12.5, W.DemiBold))
+        self.setFixedWidth(max(92, fm.horizontalAdvance(self.text()) + 42 + (20 if self._glyph else 0)))
+
+    def set_text(self, text: str, glyph: str | None = None):
+        if glyph is not None:
+            self._glyph = glyph
+        self.setText(text)
+        self._fit()
+        self.update()
 
     def enterEvent(self, e):
         self._hover = True
@@ -177,6 +295,8 @@ class _AccentButton(QtWidgets.QAbstractButton, Themed):
             c = c.darker(110)
         elif self._hover:
             c = c.lighter(108)
+        if not self.isEnabled():
+            p.setOpacity(0.42)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(c)
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
@@ -232,8 +352,7 @@ class _TitleBar(QtWidgets.QWidget):
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(9)
-        logo = _GlyphBadge(G.APPS, 32, accent=True)
-        logo.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        logo = _BrandBadge(32)
         brand = Label("Tidisle", 17, W.Bold)
         brand.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         sub = Label("设置", 13, W.Medium, level=2)
@@ -280,6 +399,7 @@ class SettingsWindow(QtWidgets.QDialog):
         on_reload,
         autostart_enabled,
         set_autostart,
+        updater: UpdateService,
         parent=None,
     ):
         super().__init__(parent)
@@ -289,6 +409,8 @@ class SettingsWindow(QtWidgets.QDialog):
         self._on_reload = on_reload
         self._autostart_enabled = autostart_enabled
         self._set_autostart = set_autostart
+        self.updater = updater
+        self._changelog = load_changelog()
         self._win_origin = QtCore.QPoint(0, 0)
         self.page_switches: dict[str, Switch] = {}
         self._switches_to_sync: list[tuple[Switch, object]] = []
@@ -301,7 +423,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle("Tidisle 设置")
-        self.setWindowIcon(QtGui.QIcon(glyph_pixmap(G.APPS, 32, QtGui.QColor("#4f8cff"))))
+        self.setWindowIcon(app_icon())
         self.setFixedSize(self.WINDOW_W, self.WINDOW_H)
         self._center_on_screen()
 
@@ -312,6 +434,9 @@ class SettingsWindow(QtWidgets.QDialog):
 
         self._build_ui()
         self.sync_from_config()
+        self.updater.changed.connect(self._sync_update_ui)
+        self.updater.download_progress.connect(self._on_update_progress)
+        self._sync_update_ui()
 
     # ------------------------------------------------------------------ 窗口 / 背景
     def _center_on_screen(self):
@@ -423,6 +548,8 @@ class SettingsWindow(QtWidgets.QDialog):
             ("island", G.EYE, "灵动岛"),
             ("pages", G.APPS, "页面显示"),
             ("system", G.GEAR, "系统"),
+            ("update", G.REFRESH, "更新"),
+            ("changelog", G.DOCUMENT, "更新日志"),
         ]
         self._nav_buttons: list[_NavButton] = []
         for i, (_, glyph, text) in enumerate(self._nav_defs):
@@ -457,9 +584,14 @@ class SettingsWindow(QtWidgets.QDialog):
         self._build_island_page()
         self._build_pages_page()
         self._build_system_page()
+        self._build_update_page()
+        self._build_update_log_page()
 
     def _select_page(self, index: int):
         self.stack.setCurrentIndex(index)
+        if 0 <= index < len(self._nav_defs) and self._nav_defs[index][0] == "update":
+            if self.updater.state == "idle":
+                self.updater.check()
 
     def _make_page(self, heading: str, subtitle: str = ""):
         area = ScrollArea()
@@ -551,6 +683,117 @@ class SettingsWindow(QtWidgets.QDialog):
         ])
         lay.addStretch(1)
 
+    def _build_update_page(self):
+        area, lay = self._make_page(
+            "更新",
+            "通过 GitHub Releases 获取新版本。下载后先校验 SHA-256，再重启安装。",
+        )
+        up = self.updater
+        self.btn_check_update = _AccentButton("检查更新", G.REFRESH)
+        self.btn_check_update.clicked.connect(self._check_updates)
+
+        self.sw_auto_check = Switch(bool(cfg.get("update.auto_check", True)))
+        self.sw_auto_check.toggled.connect(self._on_auto_check_toggled)
+        self.sw_auto_download = Switch(bool(cfg.get("update.auto_download", False)))
+        self.sw_auto_download.toggled.connect(self._on_auto_download_toggled)
+
+        self._row_auto_download = SettingRow(
+            G.DOWN,
+            "自动下载更新",
+            "",
+            self.sw_auto_download,
+        )
+        self._add_group(lay, [
+            SettingRow(
+                G.REFRESH,
+                f"Tidisle v{up.current_version}",
+                "",
+                self.btn_check_update,
+            ),
+            SettingRow(G.BELL, "自动检查更新", "", self.sw_auto_check),
+            self._row_auto_download,
+        ])
+        if not up.can_install:
+            self._row_auto_download.hide()
+
+        status_card = Card(radius=16, alpha=0.9)
+        slay = QtWidgets.QVBoxLayout(status_card)
+        slay.setContentsMargins(20, 16, 20, 16)
+        slay.setSpacing(8)
+        self.update_status_label = Label("尚未检查更新", 14.5, W.Bold)
+        self.update_detail = _WrappedLabel("", 12, level=2)
+        slay.addWidget(self.update_status_label)
+        slay.addWidget(self.update_detail)
+
+        self._progress_host = QtWidgets.QWidget(status_card)
+        progress_row = QtWidgets.QHBoxLayout(self._progress_host)
+        progress_row.setContentsMargins(0, 0, 0, 0)
+        progress_row.setSpacing(12)
+        self.update_progress = _ProgressBar()
+        self.update_progress_label = Label(
+            "",
+            11.5,
+            W.Normal,
+            level=3,
+            align=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
+        self.update_progress_label.setMinimumWidth(160)
+        progress_row.addWidget(self.update_progress, 1)
+        progress_row.addWidget(self.update_progress_label)
+        slay.addWidget(self._progress_host)
+
+        actions = QtWidgets.QHBoxLayout()
+        actions.setContentsMargins(0, 6, 0, 0)
+        actions.setSpacing(10)
+        actions.addStretch(1)
+        self.btn_open_release = PillButton("打开发布页面", G.OPEN, parent=self, height=30)
+        self.btn_open_release.clicked.connect(self._open_release_page)
+        self.btn_cancel_update = PillButton("取消下载", G.CLOSE, parent=self, height=30)
+        self.btn_cancel_update.clicked.connect(self._cancel_update_download)
+        self.btn_update_primary = _AccentButton("下载更新", G.DOWN)
+        self.btn_update_primary.clicked.connect(self._run_update_action)
+        actions.addWidget(self.btn_open_release)
+        actions.addWidget(self.btn_cancel_update)
+        actions.addWidget(self.btn_update_primary)
+        slay.addLayout(actions)
+        lay.addWidget(status_card)
+
+        log_card = Card(radius=16, alpha=0.9)
+        llay = QtWidgets.QVBoxLayout(log_card)
+        llay.setContentsMargins(20, 16, 20, 16)
+        llay.setSpacing(4)
+        self.changelog_heading = Label("更新内容", 13.5, W.Bold)
+        self.changelog_meta = Label("", 12, W.DemiBold, level=2)
+        self.changelog_body = _WrappedLabel("", 12, level=2)
+        llay.addWidget(self.changelog_heading)
+        llay.addWidget(self.changelog_meta)
+        llay.addWidget(self.changelog_body)
+        lay.addWidget(log_card)
+        lay.addStretch(1)
+        self._sync_update_ui()
+
+    def _build_update_log_page(self):
+        area, lay = self._make_page(
+            "更新日志",
+            f"版本、日期和更新内容。当前版本 v{self.updater.current_version}。",
+        )
+        sections = self._changelog or []
+        if not sections:
+            lay.addWidget(Label("暂无更新日志。", 12, W.Normal, level=2))
+        for section in sections:
+            card = Card(radius=16, alpha=0.9)
+            clay = QtWidgets.QVBoxLayout(card)
+            clay.setContentsMargins(20, 16, 20, 16)
+            clay.setSpacing(4)
+            version = str(section.get("version") or "")
+            date = str(section.get("date") or "")
+            clay.addWidget(Label(f"v{version}" + (f" · {date}" if date else ""), 14, W.Bold))
+            changes = plain_changes(section.get("changes") or [])
+            body = "\n".join(f"•  {line}" for line in changes) if changes else "暂无更新内容。"
+            clay.addWidget(_WrappedLabel(body, 12, level=2))
+            lay.addWidget(card)
+        lay.addStretch(1)
+
     # ------------------------------------------------------------------ 应用设置
     @staticmethod
     def _set_switch(sw: Switch, value: bool):
@@ -577,6 +820,8 @@ class SettingsWindow(QtWidgets.QDialog):
         except Exception:  # noqa: BLE001
             auto = False
         self._set_switch(self.sw_autostart, auto)
+        self._set_switch(self.sw_auto_check, bool(cfg.get("update.auto_check", True)))
+        self._set_switch(self.sw_auto_download, bool(cfg.get("update.auto_download", False)))
 
     def _on_theme_changed(self, index: int):
         mode = THEME_NAMES[index][0]
@@ -630,3 +875,148 @@ class SettingsWindow(QtWidgets.QDialog):
             self.sync_from_config()
         except Exception as exc:  # noqa: BLE001
             QtWidgets.QMessageBox.warning(self, "Tidisle", f"重新加载配置失败：{exc}")
+
+    # ------------------------------------------------------------------ 更新
+    def _check_updates(self):
+        self.updater.check()
+
+    def _run_update_action(self):
+        state = self.updater.state
+        if state == "available":
+            self.updater.download()
+        elif state == "ready":
+            self.updater.install()
+
+    def _cancel_update_download(self):
+        self.updater.cancel_download()
+
+    def _open_release_page(self):
+        info = self.updater.info or {}
+        url = QtCore.QUrl(str(info.get("html_url") or RELEASES_URL))
+        if url.scheme() not in ("http", "https") or not url.host():
+            url = QtCore.QUrl(RELEASES_URL)
+        if not QtGui.QDesktopServices.openUrl(url):
+            QtWidgets.QMessageBox.warning(self, "Tidisle", "无法打开发布页面。")
+
+    def _on_auto_check_toggled(self, checked: bool):
+        cfg.set("update.auto_check", bool(checked))
+        if checked and self.updater.state in ("idle", "up_to_date", "not_published", "error"):
+            self.updater.check()
+
+    def _on_auto_download_toggled(self, checked: bool):
+        cfg.set("update.auto_download", bool(checked))
+        if checked and self.updater.can_install and self.updater.state == "available":
+            self.updater.download()
+
+    def _sync_update_progress(self):
+        downloading = self.updater.state == "downloading"
+        self._progress_host.setVisible(downloading)
+        if downloading:
+            self._apply_progress(self.updater.progress_done, self.updater.progress_total)
+
+    def _apply_progress(self, done: int, total: int):
+        done = max(0, int(done or 0))
+        total = max(0, int(total or 0))
+        ratio = (done / total) if total > 0 else 0.0
+        self.update_progress.setValue(ratio)
+        if total > 0:
+            percent = max(0, min(100, int(ratio * 100)))
+            self.update_progress_label.setText(
+                f"{done / 1048576:.1f} / {total / 1048576:.1f} MB · {percent}%"
+            )
+        else:
+            self.update_progress_label.setText(f"已下载 {done / 1048576:.1f} MB")
+
+    def _on_update_progress(self, done: int, total: int):
+        if self.updater.state == "downloading":
+            self._progress_host.setVisible(True)
+            self._apply_progress(done, total)
+
+    @staticmethod
+    def _changes_from_notes(info: dict) -> list[str]:
+        return release_changes(info)
+
+    def _sync_changelog(self):
+        up = self.updater
+        info = up.info if up.state in ("available", "downloading", "ready") else None
+        version = str((info or {}).get("version") or up.current_version)
+        date = str((info or {}).get("date") or "")
+        changes: list[str] = []
+        if info:
+            changes = self._changes_from_notes(info)
+        section = find_changelog(self._changelog, version)
+        if not changes and section:
+            changes = list(section.get("changes") or [])
+            date = date or str(section.get("date") or "")
+        if not changes and info and info.get("notes"):
+            changes = [str(info.get("notes")).strip()]
+        meta = f"v{version}" + (f" · {date}" if date else "")
+        self.changelog_meta.setText(meta)
+        changes = plain_changes(changes)
+        self.changelog_body.setText("\n".join(f"•  {line}" for line in changes) if changes else "暂无更新日志。")
+
+    def _sync_update_ui(self):
+        up = self.updater
+        state = up.state
+        info = up.info or {}
+        current = up.current_version
+        new_version = str(info.get("version") or "")
+        self.btn_check_update.setEnabled(state not in ("checking", "available", "downloading", "ready", "installing"))
+
+        title = "尚未检查更新"
+        detail = "点击「检查更新」获取最新版本。"
+        if state == "checking":
+            title = "正在检查更新…"
+            detail = f"正在连接 GitHub Releases（{UPDATE_OWNER}/{UPDATE_REPO}）。"
+        elif state == "up_to_date":
+            title = "已是最新版本"
+            detail = f"当前版本 v{current}，没有更高的稳定版本。"
+        elif state == "not_published":
+            title = "暂未发布可用版本"
+            detail = ""
+        elif state == "available":
+            title = f"发现新版本 v{new_version}"
+            bits = [f"当前版本 v{current}"]
+            if info.get("date"):
+                bits.append(f"发布于 {info['date']}")
+            detail = " · ".join(bits) + "。"
+            if up.message and up.message != f"发现新版本 v{new_version}":
+                detail += f"\n{up.message}"
+            if not up.can_install:
+                detail += "\n当前为源码运行，自动安装仅在安装版中可用；可前往发布页面下载安装包。"
+            elif not info.get("installable"):
+                detail += "\n这个发布包缺少安装包或 SHA256SUMS.txt，请前往发布页面手动下载。"
+        elif state == "downloading":
+            title = f"正在下载 v{new_version}…"
+            detail = "更新包在后台下载，完成后会自动校验 SHA-256。"
+        elif state == "ready":
+            title = f"新版本 v{new_version} 已就绪"
+            if up.message and ("失败" in up.message or "无法" in up.message):
+                detail = up.message
+            else:
+                detail = "已通过 SHA-256 校验。点击「重启并安装」会关闭 Tidisle 并自动重新启动。"
+        elif state == "installing":
+            title = "正在重启并安装…"
+            detail = "Tidisle 即将退出，安装完成后会自动重新打开。"
+        elif state == "error":
+            title = "检查更新失败"
+            detail = up.message or "请稍后重试。"
+        self.update_status_label.setText(title)
+        self.update_detail.setText(detail)
+
+        show_primary = (
+            state in ("available", "ready") and up.can_install and bool(info.get("installable"))
+        )
+        self.btn_update_primary.setVisible(show_primary)
+        if show_primary:
+            if state == "available":
+                self.btn_update_primary.set_text("下载更新", G.DOWN)
+            else:
+                self.btn_update_primary.set_text("重启并安装", G.REFRESH)
+            self.btn_update_primary.setEnabled(True)
+        self.btn_cancel_update.setVisible(state == "downloading")
+        self.btn_open_release.setVisible(
+            bool(info.get("html_url")) and state in ("available", "downloading", "ready")
+        )
+        self._sync_update_progress()
+        self._sync_changelog()

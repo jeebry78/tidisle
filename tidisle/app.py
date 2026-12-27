@@ -80,6 +80,9 @@ def autostart_enabled() -> bool:
 
 
 def _autostart_cmd() -> str:
+    launcher = ROOT / "Tidisle.exe"
+    if launcher.is_file():
+        return f'"{launcher}"'
     pyw = ROOT / "runtime" / "pythonw.exe"
     if pyw.is_file():
         return f'"{pyw}" -B "{ROOT / "run.pyw"}"'
@@ -88,11 +91,13 @@ def _autostart_cmd() -> str:
 
 
 def fix_autostart():
-    """旧版本直接用 .venv/Scripts/pythonw.exe 自启：在 uv 创建的环境里会弹出终端窗口，
-    关掉窗口灵动岛也会退出。检测到旧的命令就改成通过 tidisle.vbs 启动。"""
+    """把旧的 .venv / 旧 runtime pythonw 自启命令迁移到当前启动入口。"""
     cur = _registered_autostart().casefold()
     old_python = str(ROOT / ".venv" / "Scripts" / "pythonw.exe").casefold()
-    if old_python in cur and str(ROOT / "run.pyw").casefold() in cur:
+    old_runtime = str(ROOT / "runtime" / "pythonw.exe").casefold()
+    script = str(ROOT / "run.pyw").casefold()
+    desired = _autostart_cmd().casefold()
+    if cur != desired and script in cur and (old_python in cur or old_runtime in cur):
         try:
             set_autostart(True)
         except OSError:
@@ -134,7 +139,9 @@ def main():
     from .services.system import RadioService, WindowService
     from .services.lyrics import LyricsService
     from .services.translate import TranslateService
+    from .services.updater import UpdateService
     from .services.weather import WeatherService, weather_glyph
+    from .ui.branding import app_icon
     from .ui.island import Island
     from .ui.pages.home import HomePage, MessagesPage
     from .ui.pages.info import StocksPage, WeatherPage
@@ -142,8 +149,10 @@ def main():
     from .ui.pages.tools import ClipboardPage, TranslatePage
     from .ui.pages.usage import UsagePage
     from .ui.theme import KIND_COLORS, THEME_NAMES, G, theme
-    from .ui.widgets import glyph_pixmap
+    from .version import __version__
 
+    app.setApplicationVersion(__version__)
+    app.setWindowIcon(app_icon())
     theme.set_mode(cfg.get("island.theme", "auto"))
     ctx = SimpleNamespace()
     ctx.media = MediaService()
@@ -163,6 +172,7 @@ def main():
     ctx.live = LiveService()
     from .learn.service import LearnService
     ctx.learn = LearnService()
+    ctx.updater = UpdateService()
     ctx.actions = Actions(ctx)
     ctx.notify.opener = lambda path: ctx.windows.open_or_focus(path)
     ctx.windows.notice.connect(lambda t: ctx.island and ctx.island.activity({"glyph": _G().MESSAGE, "title": t}, 5.0))
@@ -396,6 +406,7 @@ def main():
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
 
     settings_win = None
+    update_dialog = None
 
     def open_settings():
         nonlocal settings_win
@@ -413,6 +424,7 @@ def main():
             on_reload=reload_cfg,
             autostart_enabled=autostart_enabled,
             set_autostart=set_autostart,
+            updater=ctx.updater,
         )
         settings_win = win
 
@@ -504,7 +516,7 @@ def main():
         compact.set_view("pet")
     island.nav.add_right_button(G.GEAR, "设置", open_settings)
 
-    tray = QtWidgets.QSystemTrayIcon(QtGui.QIcon(glyph_pixmap(G.APPS, 32, QtGui.QColor("#4f8cff"))), app)
+    tray = QtWidgets.QSystemTrayIcon(app_icon(), app)
     tray.setToolTip("Tidisle 灵动岛")
     tmenu = QtWidgets.QMenu()
     def foreground_island():
@@ -542,6 +554,97 @@ def main():
     tray.setContextMenu(tmenu)
     tray.activated.connect(lambda r: island.toggle() if r == QtWidgets.QSystemTrayIcon.ActivationReason.Trigger else None)
     tray.show()
+
+    # ---------------- 自动更新 ----------------
+    startup_check_pending = False
+
+    def notify_update(title: str, message: str, warning: bool = False):
+        if settings_win is not None and settings_win.isVisible():
+            return
+        if update_dialog is not None and update_dialog.isVisible():
+            return
+        try:
+            icon = (QtWidgets.QSystemTrayIcon.MessageIcon.Warning if warning
+                    else QtWidgets.QSystemTrayIcon.MessageIcon.Information)
+            tray.showMessage(title, message, icon, 7000)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def show_update_dialog(info):
+        nonlocal update_dialog
+        if update_dialog is not None:
+            update_dialog.showNormal()
+            update_dialog.raise_()
+            update_dialog.activateWindow()
+            return
+        from .ui.update_dialog import UpdateDialog
+
+        win = UpdateDialog(info, ctx.updater)
+        update_dialog = win
+
+        def cleanup(*_):
+            nonlocal update_dialog
+            if update_dialog is win:
+                update_dialog = None
+
+        win.finished.connect(cleanup)
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
+    def on_update_available(info):
+        if startup_check_pending and (settings_win is None or not settings_win.isVisible()):
+            show_update_dialog(info)
+        version = str(info.get("version") or "")
+        auto_download = bool(cfg.get("update.auto_download", False))
+        if ctx.updater.can_install and info.get("installable") and auto_download:
+            if ctx.updater.download():
+                notify_update("Tidisle 更新", f"发现新版本 v{version}，正在后台下载。")
+            return
+        if not ctx.updater.can_install:
+            notify_update("Tidisle 更新", f"发现新版本 v{version}；可在 设置 → 更新 中打开发布页面下载。")
+        elif not info.get("installable"):
+            notify_update("Tidisle 更新", f"发现新版本 v{version}，但发布包不完整；请前往 Releases 手动下载。", warning=True)
+        else:
+            notify_update("Tidisle 更新", f"发现新版本 v{version}，可在 设置 → 更新 中下载。")
+
+    def on_update_downloaded(path):
+        version = str((ctx.updater.info or {}).get("version") or "")
+        notify_update("Tidisle 更新", f"新版本 v{version} 已下载并通过校验，打开 设置 → 更新 即可安装。")
+
+    def on_update_download_failed(message):
+        notify_update("Tidisle 更新", f"下载失败：{message}", warning=True)
+
+    ctx.updater.update_available.connect(on_update_available)
+    ctx.updater.download_finished.connect(on_update_downloaded)
+    ctx.updater.download_failed.connect(on_update_download_failed)
+    ctx.updater.quit_requested.connect(app.quit)
+
+    def on_check_completed():
+        nonlocal startup_check_pending
+        startup_check_pending = False
+
+    ctx.updater.check_completed.connect(on_check_completed)
+
+    def auto_check_updates(startup: bool = False):
+        nonlocal startup_check_pending
+        if not cfg.get("update.auto_check", True):
+            return
+        if ctx.updater.check() and startup:
+            startup_check_pending = True
+
+    QtCore.QTimer.singleShot(5000, lambda: auto_check_updates(True))
+    try:
+        update_interval_h = float(cfg.get("update.check_interval_h", 6) or 0)
+    except (TypeError, ValueError):
+        update_interval_h = 6.0
+    if update_interval_h > 0:
+        update_timer = QtCore.QTimer(
+            app,
+            interval=max(1, int(update_interval_h * 3600 * 1000)),
+            timeout=auto_check_updates,
+        )
+        update_timer.start()
 
     # ---------------- 收起态：时间天气与小形象每隔几十秒自动轮换 ----------------
     def auto_cycle():
@@ -585,6 +688,7 @@ def main():
                 s.stop()
             except Exception:  # noqa: BLE001
                 pass
+        ctx.updater.stop()
         cfg.save()
         lock.unlock()
     app.aboutToQuit.connect(shutdown)

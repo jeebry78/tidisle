@@ -1,0 +1,84 @@
+name: Release Windows installer
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Install build tools
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check uv
+          choco install innosetup -y --no-progress
+
+      - name: Verify version and write release notes
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          python scripts/release_notes.py --tag $tag --output release-notes.md
+          if ($LASTEXITCODE -ne 0) { throw "release notes/version check failed" }
+          "VERSION=$($tag.TrimStart('v'))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found" }
+          python packaging/build_installer.py --iscc $iscc --output dist --version $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+
+      - name: Create checksums and source archive
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -LiteralPath dist -Filter "tidisle-*-windows-x64-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw "installer output not found" }
+          $zipName = "tidisle-$env:VERSION.zip"
+          git archive --format=zip -o "dist/$zipName" --prefix="Tidisle-$env:VERSION/" HEAD
+          if ($LASTEXITCODE -ne 0) { throw "source archive failed" }
+          $lines = @()
+          foreach ($file in @($installer.FullName, (Join-Path "dist" $zipName))) {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower()
+            $lines += "$hash  $(Split-Path -Leaf $file)"
+          }
+          $lines | Set-Content -LiteralPath "dist/SHA256SUMS.txt" -Encoding ascii
+          Get-Content -LiteralPath "dist/SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $assets = @(Get-ChildItem -LiteralPath dist -File | ForEach-Object { $_.FullName })
+          $exists = $false
+          try {
+            gh release view $tag --json id *> $null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {
+            $exists = $false
+          }
+          if ($exists) {
+            gh release upload $tag @assets --clobber
+            gh release edit $tag --notes-file release-notes.md
+          } else {
+            gh release create $tag @assets --title "Tidisle $tag" --notes-file release-notes.md --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { throw "GitHub Release publish failed" }

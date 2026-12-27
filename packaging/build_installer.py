@@ -5,6 +5,7 @@ python packaging/build_installer.py --iscc C:\\tools\\Inno\\ISCC.exe --output di
 import argparse
 import hashlib
 import mmap
+import os
 import re
 import shutil
 import struct
@@ -20,6 +21,14 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "packaging"
 EMBED_URL = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 EMBED_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
+
+
+def source_version() -> str:
+    text = (ROOT / "tidisle" / "version.py").read_text(encoding="utf-8")
+    match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+    if not match:
+        raise ValueError("Cannot read __version__ from tidisle/version.py")
+    return match.group(1)
 
 
 def prepare_runtime(runtime, embed_zip):
@@ -42,13 +51,38 @@ def prepare_runtime(runtime, embed_zip):
 
 
 def copy_application(payload):
-    sources = [ROOT / file for file in ("run.pyw", "LICENSE", "README.md", "config.example.json",
-                                         "scripts/download_models.py", "tidisle/live/LICENSE-YishengTranslator.txt")]
+    sources = [ROOT / file for file in (
+        "run.pyw", "LICENSE", "README.md", "CHANGELOG.md", "config.example.json",
+        "scripts/download_models.py", "tidisle/live/LICENSE-YishengTranslator.txt",
+        "tidisle/assets/tidisle.ico", "tidisle/assets/tidisle-256.png", "tidisle/assets/tidisle.svg",
+    )]
     sources.extend((ROOT / "tidisle").rglob("*.py"))
     for source in sources:
         dest = payload / source.relative_to(ROOT)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
+
+
+def build_launcher(payload, version):
+    """编译安装目录根部的 Tidisle.exe 启动器（.NET Framework 4.x 自带 csc）。"""
+    windows = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    candidates = [
+        windows / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
+        windows / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe",
+    ]
+    csc = next((path for path in candidates if path.is_file()), None)
+    if csc is None:
+        raise RuntimeError("找不到 .NET Framework 4.x 的 csc.exe，无法生成 Tidisle.exe 启动器")
+    source = (PACKAGE / "TidisleLauncher.cs").read_text(encoding="utf-8")
+    source = source.replace("__TIDISLE_VERSION__", f"{version}.0")
+    generated = payload.parent / "TidisleLauncher.g.cs"
+    generated.write_text(source, encoding="utf-8-sig")
+    icon = ROOT / "tidisle" / "assets" / "tidisle.ico"
+    out = payload / "Tidisle.exe"
+    subprocess.run([
+        str(csc), "/nologo", "/target:winexe", "/optimize+", "/platform:anycpu",
+        "/codepage:65001", "/r:System.dll", f"/win32icon:{icon}", f"/out:{out}", str(generated),
+    ], check=True)
 
 
 def check_payload(payload):
@@ -78,7 +112,7 @@ def write_cache_cleanup(payload, rules):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="1.3.0")
+    parser.add_argument("--version", default=source_version())
     parser.add_argument("--iscc", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--embed-zip", type=Path, help="Use an already-downloaded official archive")
@@ -97,10 +131,13 @@ def main():
             urllib.request.urlretrieve(EMBED_URL, embed_zip)
         prepare_runtime(payload / "runtime", embed_zip)
         copy_application(payload)
+        build_launcher(payload, args.version)
         check_payload(payload)
         cleanup = work / "cleanup.iss"
         write_cache_cleanup(payload, cleanup)
+        icon_file = ROOT / "tidisle" / "assets" / "tidisle.ico"
         subprocess.run([str(args.iscc.resolve()), f"/DAppVersion={args.version}", f"/DPayload={payload}",
+                        f"/DIconFile={icon_file}",
                         f"/DOutputDir={args.output.resolve()}", f"/DCleanupRules={cleanup}",
                         str(PACKAGE / "windows.iss")], check=True)
 

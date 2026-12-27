@@ -1,3 +1,5 @@
+<p align="center"><img src="tidisle/assets/tidisle-256.png" width="96" alt="Tidisle 图标"></p>
+
 # Tidisle · Windows 液态灵动岛
 
 贴在屏幕边缘的液态毛玻璃胶囊，悬停弹性展开。Windows 10 / 11，Python + PySide6。
@@ -6,7 +8,9 @@
 
 ## Windows 安装与卸载
 
-Windows 10 / 11 x64 用户可从源码运行，或使用 `packaging/build_installer.py` 构建 `tidisle-版本号-windows-x64-setup.exe`。安装包自带 Python 和运行依赖。安装完成后从开始菜单启动 Tidisle，实时字幕的语音模型在首次使用时下载。
+Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/jeebry78/tidisle/releases) 获取 `tidisle-版本号-windows-x64-setup.exe`，或使用 `packaging/build_installer.py` 本地构建。安装包自带 Python 和运行依赖。安装完成后从开始菜单启动 Tidisle，实时字幕的语音模型在首次使用时下载。
+
+安装目录根部有 **`Tidisle.exe`**，可以直接双击启动；开始菜单里也有 Tidisle 快捷方式。开机自启与更新后的自动重启都使用这个入口。
 
 卸载时先从托盘右键菜单退出 Tidisle，再打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 Tidisle，选择「卸载」。安装目录内的 `config.json`、`data` 和 `models` 会保留，方便重装后继续使用。默认目录是 `%LOCALAPPDATA%\Programs\Tidisle`。
 
@@ -14,7 +18,7 @@ Windows 10 / 11 x64 用户可从源码运行，或使用 `packaging/build_instal
 
 1. 安装 **Python 3.10 或更新版本**：<https://www.python.org/downloads/windows/>
    （安装时勾选 **Add python.exe to PATH**）
-2. 下载本项目源码并解压（或从本项目的代码仓库克隆）。
+2. 下载本项目源码并解压，或执行 `git clone https://github.com/jeebry78/tidisle.git`。
    路径里最好不要有特殊字符。
 3. 双击 **`setup.bat`**：自动创建 `.venv`、补齐 pip、安装依赖（PyPI 连不上时自动改用清华镜像），需要几分钟。
 4. 双击 **`tidisle.vbs`** 启动。还没运行过 `setup.bat` 时，它会提示并帮你运行。
@@ -40,6 +44,7 @@ Windows 10 / 11 x64 用户可从源码运行，或使用 `packaging/build_instal
 - **用量**：查看 DeepSeek API 账户余额、Tidisle 文本翻译和实时字幕累计收到的输入与输出 token。计数从启用此版本起累积，只计入官方接口返回用量的请求。Codex 显示最近本机会话的 token，以及当前登录账户的剩余额度、重置时间和接口提供的点数。
 - **主题**：深色 / 浅色 / 胭脂撞色 / 晴空渐变
 - **设置窗口**：展开灵动岛后点击右上角的齿轮，打开独立的液态玻璃设置窗口；右键菜单顶部也新增了「设置…」入口
+- **自动更新**：启动后自动检查 [jeebry78/tidisle Releases](https://github.com/jeebry78/tidisle/releases)；有更新时弹出跟随主题的更新窗口，显示版本、日期和更新内容，并在「设置 → 更新」中提供下载 / 重启安装按钮与更新日志
 
 操作：悬停展开（停在上次看的页面），鼠标离开收起；**双击**灵动岛切换「长关」（不再自动展开）；展开时点击右上角齿轮直接打开独立设置窗口；右键打开完整菜单（设置…、主题、展开方式、可穿透、编辑配置等）。
 
@@ -57,8 +62,44 @@ Windows 10 / 11 x64 用户可从源码运行，或使用 `packaging/build_instal
 - **灵动岛**：展开方式、极简细边、可穿透、参与截图、全屏时隐藏
 - **页面显示**：选择导航栏中显示的标签页
 - **系统**：开机自启、打开数据目录、编辑配置文件、重新加载配置
+- **更新**：检查更新、自动检查 / 自动下载开关、下载进度、版本日期、更新内容与更新日志
+- **更新日志**：单独查看每个版本的版本号、日期和更新内容
 
 所有修改即时生效并写回 `config.json`；再次打开窗口或从其他入口修改设置后，窗口会自动同步当前状态。
+
+## 自动更新与发布
+
+Tidisle 的更新源固定为 `jeebry78/tidisle` 的 GitHub Releases：
+
+- 启动后自动检查一次，默认每 6 小时再检查（`update.check_interval_h`）。
+- 启动自动检查发现新版本时，会弹出跟随当前主题的更新窗口，显示版本、日期和更新内容；可以选择「稍后」、「下载更新」，下载校验后再选择「重启并安装」。
+- 默认只检查、不自动下载。点击更新窗口或 **设置 → 更新** 中的「下载更新」后才会下载；也可以在设置或 `config.json` 中开启 `update.auto_download`，让它在后台自动下载，安装仍需要确认。
+- 安装包通过 Release 中的 `SHA256SUMS.txt` 校验 SHA-256，校验通过前不会安装；校验失败会删除下载文件。
+- 点击「重启并安装」后，Tidisle 会保存配置并退出，后台静默运行安装包，安装成功后自动重新启动。安装和升级不会删除 `config.json`、`data` 和 `models`。
+- 更新页和独立的「更新日志」页显示版本号、日期与更新内容。程序内的更新日志来自根目录 [CHANGELOG.md](CHANGELOG.md)，格式为 `## v版本号 · 日期` 加更新条目。
+- 源码运行时只检查更新、显示更新日志和打开发布页面，不会自动覆盖开发目录；自动下载与自动安装只在安装版（存在 `runtime\pythonw.exe`）中启用。
+
+可在 `config.json` 中调整：
+
+```json
+"update": {
+  "auto_check": true,
+  "auto_download": false,
+  "check_interval_h": 6
+}
+```
+
+### 发布新版本
+
+1. 更新 `tidisle/version.py` 的 `__version__`，并在 [CHANGELOG.md](CHANGELOG.md) 顶部添加相同版本号的日期和更新内容。
+2. 提交并推送代码，然后创建并推送对应标签，例如 `v1.0.0`。
+3. 标签推送后，[.github/workflows/release.yml](.github/workflows/release.yml) 会在 Windows runner 上构建安装包、生成 `SHA256SUMS.txt` 和源码压缩包，并创建带更新说明的 GitHub Release。已安装的旧版本随后会自动发现新版本；开启自动下载时会在后台下载，否则在更新窗口或设置页等待用户确认。
+
+推送的标签必须与 `tidisle/version.py` 一致，否则发布流程会中止。更新只接受比当前版本更高的正式版。
+
+本地构建安装包需要 Windows x64、Python 3.12 x64、`uv`、Inno Setup 6，以及 Windows 自带的 .NET Framework 4.x `csc.exe`（用于生成安装根目录的 `Tidisle.exe` 启动器）。
+
+版本规则：当前版本为 **1.0.0**。修复、文案、图标和界面细节属于小更新，最后一位加 1，满 10 向前一位进位（`1.0.9 → 1.1.0`，`1.9.9 → 2.0.0`）；新增独立功能模块、明显改变使用方式的功能或重要架构调整属于大更新，直接把主版本加 1 并清零后两位（`1.x.x → 2.0.0`）。每个版本都要在 [CHANGELOG.md](CHANGELOG.md) 记录版本、日期和更新内容。
 
 ## 可选设置
 
@@ -84,6 +125,10 @@ Windows 10 / 11 x64 用户可从源码运行，或使用 `packaging/build_instal
 - **不想自动切到音乐 / 不要歌词**：`config.json → media.auto_show` / `media.lyrics` 改为 false。
 - **蓝牙磁贴是灰色**：电脑没有蓝牙适配器或驱动不支持系统开关，点击会打开系统蓝牙设置。
 - **热键无效**：可能被其他软件占用，在 `config.json → hotkeys` 里改。
+- **检查更新提示「暂未发布可用版本」**：`jeebry78/tidisle` 还没有公开 Release；推送 `v*` 标签让发布流程运行后即可检查到。
+- **下载更新失败**：检查网络或 Windows 系统代理后重试；程序只安装通过 SHA-256 校验的安装包。
+- **源码运行没有「重启并安装」按钮**：自动安装只在安装版中开放，源码运行时请通过更新页的「打开发布页面」下载安装包。
+- **启动时没有弹出更新窗口**：只有自动检查发现更高版本时才会弹出；没有新版本、自动检查关闭或网络失败时不会弹窗。手动检查可在「设置 → 更新」进行。
 
 ## 效果图
 

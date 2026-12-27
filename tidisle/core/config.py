@@ -127,6 +127,11 @@ DEFAULTS: dict = {
         "source": "",
     },
     "clipboard": {"max": 10},      # 只保留最近 10 条（置顶的不计）
+    "update": {
+        "auto_check": True,        # 启动后及每隔一段时间检查 GitHub Releases
+        "auto_download": False,    # 发现新版本后在后台下载（默认关闭，安装前仍会提示）
+        "check_interval_h": 6,     # 后台检查间隔（小时），0 = 只检查一次
+    },
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},
     ],

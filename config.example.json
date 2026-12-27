@@ -167,6 +167,11 @@
   "clipboard": {
     "max": 10
   },
+  "update": {
+    "auto_check": true,
+    "auto_download": false,
+    "check_interval_h": 6
+  },
   "launcher": [
     {
       "name": "文件资源管理器",
