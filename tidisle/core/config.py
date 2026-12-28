@@ -37,6 +37,13 @@ DEFAULTS: dict = {
         "auto_cycle_s": 30,         # 时间天气与小形象自动轮换的间隔（秒），0 = 不轮换
         "passthrough": False,       # 可穿透：鼠标穿过灵动岛，只响应右键（不影响展开 / 收起）
     },
+    "desktop_card": {
+        "enabled": True,            # 桌面边缘的收纳卡片
+        "edge": "right",            # right / left
+        "pos": 0.5,                 # 沿屏幕边缘的垂直位置 0..1
+        "hover_expand_ms": 110,     # 鼠标停在细边多久后展开
+        "collapse_delay_ms": 260,   # 鼠标离开多久后收起
+    },
     "hotkeys": {
         "toggle": "Ctrl+Alt+I",
         "translate": "Ctrl+Alt+J",

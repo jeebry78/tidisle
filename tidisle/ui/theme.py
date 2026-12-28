@@ -59,6 +59,7 @@ class G:
     EYE_OFF = "\uED1A"
     SEARCH = "\uE721"
     LIVE = "\uE720"   # 麦克风
+    FOLDER = "\uE8B7"
 
 
 def ui_font(px: float, weight: QtGui.QFont.Weight = QtGui.QFont.Weight.Normal, num: bool = False) -> QtGui.QFont:

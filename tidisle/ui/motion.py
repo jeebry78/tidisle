@@ -38,6 +38,9 @@ class Motion:
     # 展开约 290ms 首达、收起约 300ms 首达，内容再接力淡入。
     ISLAND_ENTER_SPRING = (240.0, 0.82)
     ISLAND_EXIT_SPRING = (320.0, 0.85)
+    # 桌面卡片：从贴边细条长成/收回收纳卡片，比灵动岛略快，仍保留轻微回弹。
+    CARD_ENTER_SPRING = (420.0, 0.84)
+    CARD_EXIT_SPRING = (520.0, 0.90)
 
     ENTER_EASING = QtCore.QEasingCurve.Type.OutCubic
     EXIT_EASING = QtCore.QEasingCurve.Type.InCubic

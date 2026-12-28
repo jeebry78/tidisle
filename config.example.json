@@ -20,6 +20,13 @@
     "auto_cycle_s": 30,
     "passthrough": false
   },
+  "desktop_card": {
+    "enabled": true,
+    "edge": "right",
+    "pos": 0.5,
+    "hover_expand_ms": 110,
+    "collapse_delay_ms": 260
+  },
   "hotkeys": {
     "toggle": "Ctrl+Alt+I",
     "translate": "Ctrl+Alt+J",

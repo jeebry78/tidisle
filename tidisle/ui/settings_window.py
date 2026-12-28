@@ -13,6 +13,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.changelog import find_changelog, load_changelog, plain_changes, release_changes
 from ..core.config import CONFIG_PATH, DATA_DIR, cfg
+from ..services.desktop_card import CardStore, MAX_ITEMS
 from ..services.updater import RELEASES_URL, UPDATE_OWNER, UPDATE_REPO, UpdateService
 from .anim import Spring, clamp
 from .branding import app_icon
@@ -661,6 +662,8 @@ class SettingsWindow(QtWidgets.QDialog):
         autostart_enabled,
         set_autostart,
         updater: UpdateService,
+        desktop_card=None,
+        start_page: str | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -671,6 +674,8 @@ class SettingsWindow(QtWidgets.QDialog):
         self._autostart_enabled = autostart_enabled
         self._set_autostart = set_autostart
         self.updater = updater
+        self.desktop_card = desktop_card
+        self._fallback_card_store: CardStore | None = None
         self._changelog = load_changelog()
         self._changelog_signature: tuple | None = None
         self._win_origin = QtCore.QPoint(0, 0)
@@ -697,10 +702,14 @@ class SettingsWindow(QtWidgets.QDialog):
         theme.changed.connect(self.update)
 
         self._build_ui()
+        if self.desktop_card is not None:
+            self.desktop_card.items_changed.connect(self._on_card_items_changed)
         self.sync_from_config()
         self.updater.changed.connect(self._sync_update_ui)
         self.updater.download_progress.connect(self._on_update_progress)
         self._sync_update_ui()
+        if start_page:
+            self.select_page(start_page)
 
     # ------------------------------------------------------------------ 窗口 / 背景
     def _center_on_screen(self):
@@ -814,6 +823,7 @@ class SettingsWindow(QtWidgets.QDialog):
             ("appearance", G.SUN, "外观"),
             ("island", G.EYE, "灵动岛"),
             ("pages", G.APPS, "页面显示"),
+            ("card", G.FOLDER, "桌面卡片"),
             ("system", G.GEAR, "系统"),
             ("update", G.REFRESH, "更新"),
         ]
@@ -851,6 +861,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self._build_appearance_page()
         self._build_island_page()
         self._build_pages_page()
+        self._build_card_page()
         self._build_system_page()
         self._build_update_page()
 
@@ -860,6 +871,15 @@ class SettingsWindow(QtWidgets.QDialog):
         if 0 <= index < len(self._nav_defs) and self._nav_defs[index][0] == "update":
             if self.updater.state == "idle":
                 self.updater.check()
+
+    def select_page(self, key: str):
+        """按导航键切换到指定设置页。"""
+        if not isinstance(key, str):
+            return
+        for index, (nav_key, _, _) in enumerate(self._nav_defs):
+            if nav_key == key:
+                self._select_page(index)
+                return
 
     def _make_page(self, heading: str, subtitle: str = ""):
         area = ScrollArea()
@@ -930,6 +950,51 @@ class SettingsWindow(QtWidgets.QDialog):
             rows.append(SettingRow(page.glyph, page.title, "", sw))
         self._add_group(lay, rows)
         lay.addStretch(1)
+
+    def _build_card_page(self):
+        area, lay = self._make_page(
+            "桌面卡片",
+            "贴在屏幕边缘，平时只露一条细边；鼠标移上去展开成卡片。卡片只保存路径引用，不移动、不删除原文件。",
+        )
+        self.sw_card = Switch(self._card_enabled())
+        self.sw_card.toggled.connect(self._on_card_enabled)
+        self.card_edge_seg = _SegmentedField(["贴在右侧", "贴在左侧"], height=30)
+        self.card_edge_seg.setFixedWidth(210)
+        self.card_edge_seg.changed.connect(self._on_card_edge_changed)
+
+        self.btn_card_add_files = PillButton("添加文件…", G.ADD, parent=self, height=30)
+        self.btn_card_add_files.clicked.connect(self._pick_card_files)
+        self.btn_card_add_folder = PillButton("添加文件夹…", G.FOLDER, parent=self, height=30)
+        self.btn_card_add_folder.clicked.connect(self._pick_card_folder)
+        self.btn_card_clear = PillButton("清空…", G.TRASH, parent=self, height=30)
+        self.btn_card_clear.clicked.connect(self._clear_card)
+        actions = QtWidgets.QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(8)
+        actions.addWidget(self.btn_card_add_files)
+        actions.addWidget(self.btn_card_add_folder)
+        actions.addWidget(self.btn_card_clear)
+
+        self._add_group(lay, [
+            SettingRow(G.FOLDER, "显示桌面卡片", "关闭后屏幕边缘的细条也会隐藏", self.sw_card),
+            SettingRow(G.POINTER, "停靠边缘", "贴在屏幕左侧或右侧，默认位于屏幕垂直中央", self.card_edge_seg),
+            SettingRow(G.ADD, "卡片项目", f"也可直接拖到卡片上；最多保存 {MAX_ITEMS} 项", actions),
+        ])
+
+        info = Card(radius=16, alpha=0.9)
+        ilay = QtWidgets.QVBoxLayout(info)
+        ilay.setContentsMargins(20, 14, 20, 14)
+        ilay.setSpacing(4)
+        self.card_count_label = Label("", 13.5, W.DemiBold)
+        ilay.addWidget(self.card_count_label)
+        ilay.addWidget(_WrappedLabel(
+            "从卡片移除或清空，只会删除卡片中的引用，不会删除、移动原文件。",
+            11.5,
+            level=2,
+        ))
+        lay.addWidget(info)
+        lay.addStretch(1)
+        self._sync_card_ui()
 
     def _build_system_page(self):
         area, lay = self._make_page("系统")
@@ -1065,6 +1130,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self._set_switch(self.sw_autostart, auto)
         self._set_switch(self.sw_auto_check, bool(cfg.get("update.auto_check", True)))
         self._set_switch(self.sw_auto_download, bool(cfg.get("update.auto_download", False)))
+        self._sync_card_ui()
 
     def _on_theme_changed(self, index: int):
         mode = THEME_NAMES[index][0]
@@ -1085,6 +1151,131 @@ class SettingsWindow(QtWidgets.QDialog):
 
     def _on_fullscreen_changed(self, checked: bool):
         cfg.set("island.hide_fullscreen", bool(checked))
+
+    # ------------------------------------------------------------------ 桌面卡片
+    def _card_enabled(self) -> bool:
+        if self.desktop_card is not None:
+            return bool(self.desktop_card.enabled())
+        return bool(cfg.get("desktop_card.enabled", True))
+
+    def _card_store(self) -> CardStore:
+        if self.desktop_card is not None:
+            return self.desktop_card.store
+        if self._fallback_card_store is None:
+            self._fallback_card_store = CardStore()
+        return self._fallback_card_store
+
+    def _sync_card_ui(self):
+        if not hasattr(self, "sw_card"):
+            return
+        self._set_switch(self.sw_card, self._card_enabled())
+        edge = (
+            self.desktop_card.edge
+            if self.desktop_card is not None
+            else cfg.get("desktop_card.edge", "right")
+        )
+        self.card_edge_seg.set_index(1 if edge == "left" else 0)
+        self._update_card_count()
+
+    def _update_card_count(self, count=None):
+        if not hasattr(self, "card_count_label"):
+            return
+        if count is None:
+            count = len(self._card_store().items)
+        count = max(0, int(count))
+        self.card_count_label.setText(f"已保存 {count} 项")
+        self.card_count_label.setAccessibleName(f"已保存 {count} 项")
+        self.btn_card_clear.setEnabled(count > 0)
+
+    def _on_card_items_changed(self, count: int):
+        self._update_card_count(count)
+
+    def _on_card_enabled(self, checked: bool):
+        if self.desktop_card is not None:
+            self.desktop_card.set_enabled(bool(checked))
+        else:
+            cfg.set("desktop_card.enabled", bool(checked))
+        self._sync_card_ui()
+
+    def _on_card_edge_changed(self, index: int):
+        edge = "left" if index == 1 else "right"
+        if self.desktop_card is not None:
+            self.desktop_card.set_edge(edge)
+        else:
+            cfg.set("desktop_card.edge", edge)
+        self._sync_card_ui()
+
+    def _pick_card_files(self):
+        start = QtCore.QStandardPaths.writableLocation(
+            QtCore.QStandardPaths.StandardLocation.DesktopLocation
+        )
+        files, _ = QtWidgets.QFileDialog.getOpenFileNames(
+            self, "添加到桌面卡片", start, "所有文件 (*.*)"
+        )
+        if files:
+            self._add_card_selection(files)
+
+    def _pick_card_folder(self):
+        start = QtCore.QStandardPaths.writableLocation(
+            QtCore.QStandardPaths.StandardLocation.DesktopLocation
+        )
+        folder = QtWidgets.QFileDialog.getExistingDirectory(
+            self,
+            "添加文件夹到桌面卡片",
+            start,
+            QtWidgets.QFileDialog.Option.ShowDirsOnly,
+        )
+        if folder:
+            self._add_card_selection([folder])
+
+    def _add_card_selection(self, paths):
+        try:
+            if self.desktop_card is not None:
+                result = self.desktop_card.add_paths(paths)
+            else:
+                result = self._card_store().add(paths)
+        except OSError as exc:
+            QtWidgets.QMessageBox.warning(self, "Tidisle", f"保存桌面卡片失败：{exc}")
+            return
+        self._sync_card_ui()
+        if result is None:
+            QtWidgets.QMessageBox.warning(
+                self, "Tidisle", "保存桌面卡片失败，请检查数据目录是否可写。"
+            )
+            return
+        if result.overflow:
+            QtWidgets.QMessageBox.information(
+                self,
+                "桌面卡片",
+                f"卡片最多保存 {MAX_ITEMS} 项，多出的 {len(result.overflow)} 项没有加入。",
+            )
+        elif not result.added and result.duplicates:
+            QtWidgets.QMessageBox.information(self, "桌面卡片", "所选项目已经都在卡片中。")
+        elif not result.added and result.missing:
+            QtWidgets.QMessageBox.information(self, "桌面卡片", "未找到可以添加的项目。")
+
+    def _clear_card(self):
+        count = len(self._card_store().items)
+        if count <= 0:
+            self._sync_card_ui()
+            return
+        answer = QtWidgets.QMessageBox.question(
+            self,
+            "清空桌面卡片",
+            f"清空卡片中的 {count} 个项目？\n只会移除卡片中的引用，不会删除或移动原文件。",
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.No,
+        )
+        if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+        try:
+            if self.desktop_card is not None:
+                self.desktop_card.clear_items()
+            else:
+                self._card_store().clear()
+        except OSError as exc:
+            QtWidgets.QMessageBox.warning(self, "Tidisle", f"清空卡片失败：{exc}")
+        self._sync_card_ui()
 
     def _on_page_toggled(self, key: str, checked: bool):
         try:

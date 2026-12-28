@@ -1,0 +1,238 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtTest import QTest
+
+from tidisle.core.config import cfg
+from tidisle.services.desktop_card import CardStore
+from tidisle.services.updater import UpdateService
+from tidisle.ui.desktop_card import DesktopCard
+from tidisle.ui.settings_window import SettingsWindow
+from tidisle.ui.theme import G
+
+Qt = QtCore.Qt
+
+
+class _StubPage:
+    def __init__(self, key: str, title: str):
+        self.key = key
+        self.title = title
+        self.glyph = G.HOME
+
+
+class _FakeIsland:
+    edge_strip = False
+
+    def __init__(self):
+        self.pages = [_StubPage("home", "主页")]
+        self.page_by_key = {page.key: page for page in self.pages}
+
+    def passthrough(self):
+        return False
+
+    def capture_visible(self):
+        return True
+
+    def expand_mode(self):
+        return "hover"
+
+    def set_expand_mode(self, mode):
+        pass
+
+    def set_edge_strip(self, on):
+        pass
+
+    def set_passthrough(self, on):
+        pass
+
+    def set_capture_visible(self, on):
+        pass
+
+
+class DesktopCardUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for override in (
+            mock.patch.dict(
+                cfg.data,
+                {
+                    "desktop_card": {
+                        "enabled": True,
+                        "edge": "right",
+                        "pos": 0.5,
+                        "hover_expand_ms": 0,
+                        "collapse_delay_ms": 0,
+                    },
+                    "island": {},
+                },
+            ),
+            mock.patch.object(cfg, "save"),
+            mock.patch.dict(os.environ, {"TIDISLE_REDUCED_MOTION": "1"}),
+        ):
+            override.start()
+            self.addCleanup(override.stop)
+
+    def new_file(self, name: str) -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
+        return path
+
+    def make_card(self, paths: list[Path], *, show: bool):
+        store = CardStore(self.root / "card-store.json")
+        store.add([str(path) for path in paths])
+        cursor = [QtCore.QPoint(0, 0)]
+        card = DesktopCard(store=store, cursor_fn=lambda: cursor[0])
+
+        def cleanup():
+            card.close()
+            card.deleteLater()
+            self.app.processEvents()
+
+        self.addCleanup(cleanup)
+        if show:
+            card.start()
+            QTest.qWait(40)
+        return card, store, cursor
+
+    @staticmethod
+    def tab_point(card: DesktopCard) -> QtCore.QPoint:
+        return card._win_origin + QtCore.QPoint(card.width() - 3, card.height() // 2)
+
+    def hover_in(self, card: DesktopCard, cursor: list[QtCore.QPoint]):
+        cursor[0] = self.tab_point(card)
+        card._poll_hover()
+        card._poll_hover()
+        QTest.qWait(90)
+
+    def test_hover_expands_and_outside_collapses(self):
+        file = self.new_file("文档.pdf")
+        card, _, cursor = self.make_card([file], show=True)
+        self.assertFalse(card.expanded)
+        self.hover_in(card, cursor)
+        self.assertTrue(card.expanded)
+        self.assertTrue(card._content.isVisible())
+        self.assertEqual(len(card._tiles), 1)
+        self.assertFalse(card._empty.isVisible())
+
+        cursor[0] = self.tab_point(card) + QtCore.QPoint(-600, 0)
+        card._poll_hover()
+        card._poll_hover()
+        QTest.qWait(90)
+        self.assertFalse(card.expanded)
+        self.assertFalse(card._content.isVisible())
+
+    def test_drop_adds_references_without_moving_originals(self):
+        original = self.new_file("原文件.txt")
+        dropped = self.new_file("拖入文件.png")
+        missing = self.root / "不存在.txt"
+        card, store, _ = self.make_card([original], show=True)
+        mime = QtCore.QMimeData()
+        mime.setUrls([
+            QtCore.QUrl.fromLocalFile(str(dropped)),
+            QtCore.QUrl.fromLocalFile(str(missing)),
+        ])
+        enter = QtGui.QDragEnterEvent(
+            QtCore.QPoint(10, 10),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        card.dragEnterEvent(enter)
+        self.assertTrue(enter.isAccepted())
+        self.assertIn("drag", card.locks)
+        self.assertTrue(card.expanded)
+        QTest.qWait(70)
+
+        drop = QtGui.QDropEvent(
+            QtCore.QPointF(10, 10),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        card.dropEvent(drop)
+        self.assertTrue(drop.isAccepted())
+        self.assertNotIn("drag", card.locks)
+        self.assertIn(str(dropped), store.items)
+        self.assertIn(str(original), store.items)
+        self.assertNotIn(str(missing), store.items)
+        self.assertTrue(original.exists())
+        self.assertTrue(dropped.exists())
+
+    def test_missing_remove_and_clear_keep_sources(self):
+        gone = self.new_file("稍后删除.txt")
+        folder = self.root / "资料文件夹"
+        folder.mkdir()
+        keep = self.new_file("保留.txt")
+        card, store, cursor = self.make_card([gone, folder, keep], show=True)
+        self.hover_in(card, cursor)
+        self.assertTrue(card.expanded)
+
+        gone.unlink()
+        card._ensure_items_current()
+        tile = next(tile for tile in card._tiles if tile.path == str(gone))
+        self.assertTrue(tile.missing)
+
+        self.assertTrue(card.remove_path(str(folder)))
+        self.assertTrue(folder.is_dir())
+        self.assertNotIn(str(folder), store.items)
+        self.assertTrue(card.clear_items())
+        self.assertEqual(store.items, [])
+        self.assertTrue(keep.exists())
+        self.assertTrue(folder.is_dir())
+        self.assertTrue(card._empty.isVisible())
+        self.assertFalse(card._scroll.isVisible())
+
+    def test_settings_card_page_controls_card(self):
+        file = self.new_file("设置页文件.txt")
+        card, store, _ = self.make_card([file], show=False)
+        window = SettingsWindow(
+            _FakeIsland(),
+            [_StubPage("home", "主页")],
+            on_page_toggle=lambda *args: None,
+            on_reload=lambda: None,
+            autostart_enabled=lambda: False,
+            set_autostart=lambda value: None,
+            updater=UpdateService(current_version="1.0.0", can_install=False),
+            desktop_card=card,
+            start_page="card",
+        )
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window._nav_host._t.stop)
+        card_index = next(i for i, nav in enumerate(window._nav_defs) if nav[0] == "card")
+        self.assertEqual(window.stack.currentIndex(), card_index)
+        self.assertEqual(window.card_count_label.text(), "已保存 1 项")
+        self.assertTrue(window.sw_card.isChecked())
+
+        window._on_card_edge_changed(1)
+        self.assertEqual(card.edge, "left")
+        self.assertEqual(cfg.get("desktop_card.edge"), "left")
+        self.assertEqual(window.card_edge_seg.index, 1)
+
+        window._on_card_enabled(False)
+        self.assertFalse(cfg.get("desktop_card.enabled"))
+        self.assertFalse(card.isVisible())
+        window._on_card_enabled(True)
+        self.assertTrue(cfg.get("desktop_card.enabled"))
+        self.assertTrue(card.isVisible())
+
+        extra = self.new_file("追加.png")
+        window._add_card_selection([str(extra)])
+        self.assertIn(str(extra), store.items)
+        self.assertEqual(window.card_count_label.text(), "已保存 2 项")
+
+
+if __name__ == "__main__":
+    unittest.main()

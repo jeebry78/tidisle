@@ -141,6 +141,7 @@ def main():
     from .services.updater import UpdateService
     from .services.weather import WeatherService, weather_glyph
     from .ui.branding import app_icon
+    from .ui.desktop_card import DesktopCard
     from .ui.island import Island
     from .ui.pages.home import HomePage, MessagesPage
     from .ui.pages.info import WeatherPage
@@ -188,6 +189,8 @@ def main():
 
     island = Island(pages, peak_fn=peak)
     ctx.island = island
+    desktop_card = DesktopCard(screen=island.scr)
+    ctx.desktop_card = desktop_card
     compact = island.compact
 
     # ---------------- 媒体 ----------------
@@ -377,6 +380,7 @@ def main():
         cfg.load()
         island.refresh_pages()
         theme.set_mode(cfg.get("island.theme", "auto"))
+        desktop_card.reload_config()
         island.register_hotkeys()
         P["home"].build_launcher()
         ctx.weather.refresh()
@@ -385,9 +389,11 @@ def main():
     settings_win = None
     update_dialog = None
 
-    def open_settings():
+    def open_settings(start_page: str | None = None):
         nonlocal settings_win
         if settings_win is not None:
+            if start_page:
+                settings_win.select_page(start_page)
             settings_win.showNormal()
             settings_win.raise_()
             settings_win.activateWindow()
@@ -402,6 +408,8 @@ def main():
             autostart_enabled=autostart_enabled,
             set_autostart=set_autostart,
             updater=ctx.updater,
+            desktop_card=desktop_card,
+            start_page=start_page,
         )
         settings_win = win
 
@@ -415,8 +423,10 @@ def main():
         win.raise_()
         win.activateWindow()
 
+    desktop_card.settings_requested.connect(lambda: open_settings("card"))
+
     def build_menu(menu: QtWidgets.QMenu):
-        menu.addAction("设置…").triggered.connect(open_settings)
+        menu.addAction("设置…").triggered.connect(lambda: open_settings())
         menu.addSeparator()
         pm = menu.addMenu("显示页面")
         for page in pages:
@@ -425,6 +435,15 @@ def main():
                 action.setCheckable(True)
                 action.setChecked(page.key in island.nav.keys())
                 action.triggered.connect(lambda checked, k=page.key: set_page_enabled(k, checked))
+        cm = menu.addMenu("桌面卡片")
+        a = cm.addAction(("✓  " if desktop_card.enabled() else "    ") + "显示桌面卡片")
+        a.triggered.connect(lambda: desktop_card.set_enabled(not desktop_card.enabled()))
+        cm.addSeparator()
+        for edge, label in (("right", "贴在右侧"), ("left", "贴在左侧")):
+            a = cm.addAction(("✓  " if desktop_card.edge == edge else "    ") + label)
+            a.triggered.connect(lambda _=False, e=edge: desktop_card.set_edge(e))
+        cm.addSeparator()
+        cm.addAction("卡片设置…").triggered.connect(lambda: open_settings("card"))
         menu.addAction("编辑配置 config.json").triggered.connect(lambda: os.startfile(str(CONFIG_PATH)))  # noqa: S606
         menu.addAction("重新加载配置").triggered.connect(reload_cfg)
         tm = menu.addMenu("主题")
@@ -637,15 +656,19 @@ def main():
     def check_fullscreen():
         if not cfg.get("island.hide_fullscreen", True):
             island.set_fullscreen_hidden(False)
+            desktop_card.set_fullscreen_hidden(False)
             return
         try:
-            island.set_fullscreen_hidden(ctx.windows.foreground_is_fullscreen(int(island.winId())))
+            hidden = ctx.windows.foreground_is_fullscreen(int(island.winId()))
         except Exception:  # noqa: BLE001
-            pass
+            hidden = False
+        island.set_fullscreen_hidden(hidden)
+        desktop_card.set_fullscreen_hidden(hidden)
     fs_timer = QtCore.QTimer(app, interval=1000, timeout=check_fullscreen)
 
     # ---------------- 启动 ----------------
     island.show()
+    desktop_card.start()
     for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.windows, ctx.notify,
               ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.learn):
         try:
@@ -656,6 +679,10 @@ def main():
     fs_timer.start()
 
     def shutdown():
+        try:
+            desktop_card.close()
+        except Exception:  # noqa: BLE001
+            pass
         ctx.live.stop(wait=True)
         for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.notify,
                   ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.learn):
