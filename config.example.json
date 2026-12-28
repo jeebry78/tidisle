@@ -29,6 +29,12 @@
     "hover_expand_ms": 110,
     "collapse_delay_ms": 260
   },
+  "dock": {
+    "enabled": true,
+    "auto_hide": true,
+    "hide_delay_ms": 360,
+    "screen_name": ""
+  },
   "hotkeys": {
     "toggle": "Ctrl+Alt+I",
     "translate": "Ctrl+Alt+J",

@@ -48,6 +48,9 @@ class Motion:
     CARD_ORIENT_SPRING = (300.0, 0.72)
     # 桌面小岛在“4 像素细边”和正常胶囊之间伸缩；拖动时就是靠它长回胶囊。
     CARD_STRIP_SPRING = (460.0, 0.84)
+    # 底部 Dock：滑出/收回与图标悬停放大。
+    DOCK_REVEAL_SPRING = (430.0, 0.82)
+    DOCK_MAG_SPRING = (420.0, 0.76)
 
     ENTER_EASING = QtCore.QEasingCurve.Type.OutCubic
     EXIT_EASING = QtCore.QEasingCurve.Type.InCubic

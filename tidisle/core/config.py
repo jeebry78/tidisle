@@ -46,6 +46,12 @@ DEFAULTS: dict = {
         "hover_expand_ms": 110,     # 鼠标停在小岛上多久后展开
         "collapse_delay_ms": 260,   # 鼠标离开多久后收起
     },
+    "dock": {
+        "enabled": True,            # 桌面底部的液态玻璃快捷 Dock
+        "auto_hide": True,          # True = 鼠标靠近屏幕底部才滑出
+        "hide_delay_ms": 360,       # 鼠标离开 Dock 多久后收回
+        "screen_name": "",          # 留空 = 主显示器
+    },
     "hotkeys": {
         "toggle": "Ctrl+Alt+I",
         "translate": "Ctrl+Alt+J",

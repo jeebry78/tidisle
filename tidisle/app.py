@@ -142,6 +142,7 @@ def main():
     from .services.weather import WeatherService, weather_glyph
     from .ui.branding import app_icon
     from .ui.desktop_card import DesktopCard
+    from .ui.dock import Dock
     from .ui.island import Island
     from .ui.pages.home import HomePage, MessagesPage
     from .ui.pages.info import WeatherPage
@@ -192,6 +193,21 @@ def main():
     desktop_card = DesktopCard(screen=island.scr)
     ctx.desktop_card = desktop_card
     compact = island.compact
+
+    def open_dock_item(item):
+        path = expand(item.get("path", ""))
+        args = item.get("args") or []
+        if isinstance(args, str):
+            args = args.split()
+        result = ctx.windows.open_or_focus(path, item.get("exe"), args)
+        if result == "focused" and island.expanded:
+            island.collapse()
+        elif result == "failed":
+            name = item.get("name") or os.path.basename(path) or "应用"
+            ctx.windows.notice.emit(f"未能启动 {name}")
+
+    dock = Dock(open_fn=open_dock_item, running_fn=ctx.windows.running_exes)
+    ctx.dock = dock
 
     # ---------------- 媒体 ----------------
     media_st = {"key": None, "lyr": None, "prev_view": None, "playing": False}
@@ -381,6 +397,7 @@ def main():
         island.refresh_pages()
         theme.set_mode(cfg.get("island.theme", "auto"))
         desktop_card.reload_config()
+        dock.reload_config()
         island.register_hotkeys()
         P["home"].build_launcher()
         ctx.weather.refresh()
@@ -409,6 +426,7 @@ def main():
             set_autostart=set_autostart,
             updater=ctx.updater,
             desktop_card=desktop_card,
+            dock=dock,
             start_page=start_page,
         )
         settings_win = win
@@ -424,6 +442,7 @@ def main():
         win.activateWindow()
 
     desktop_card.settings_requested.connect(lambda: open_settings("card"))
+    dock.settings_requested.connect(lambda: open_settings("dock"))
 
     def set_edge_strip_shared(enabled: bool):
         """外观里的极简细边同时作用于主灵动岛与桌面卡片胶囊。"""
@@ -447,6 +466,13 @@ def main():
         cm.addAction("回到右侧中央").triggered.connect(lambda _=False: desktop_card.reset_position())
         cm.addSeparator()
         cm.addAction("卡片设置…").triggered.connect(lambda: open_settings("card"))
+        dm = menu.addMenu("底部 Dock")
+        a = dm.addAction(("✓  " if dock.enabled() else "    ") + "显示 Dock")
+        a.triggered.connect(lambda: dock.set_enabled(not dock.enabled()))
+        a = dm.addAction(("✓  " if dock.auto_hide() else "    ") + "自动隐藏")
+        a.triggered.connect(lambda: dock.set_auto_hide(not dock.auto_hide()))
+        dm.addSeparator()
+        dm.addAction("Dock 设置…").triggered.connect(lambda: open_settings("dock"))
         menu.addAction("编辑配置 config.json").triggered.connect(lambda: os.startfile(str(CONFIG_PATH)))  # noqa: S606
         menu.addAction("重新加载配置").triggered.connect(reload_cfg)
         tm = menu.addMenu("主题")
@@ -660,6 +686,7 @@ def main():
         if not cfg.get("island.hide_fullscreen", True):
             island.set_fullscreen_hidden(False)
             desktop_card.set_fullscreen_hidden(False)
+            dock.set_fullscreen_hidden(False)
             return
         try:
             hidden = ctx.windows.foreground_is_fullscreen(int(island.winId()))
@@ -667,11 +694,13 @@ def main():
             hidden = False
         island.set_fullscreen_hidden(hidden)
         desktop_card.set_fullscreen_hidden(hidden)
+        dock.set_fullscreen_hidden(hidden)
     fs_timer = QtCore.QTimer(app, interval=1000, timeout=check_fullscreen)
 
     # ---------------- 启动 ----------------
     island.show()
     desktop_card.start()
+    dock.start()
     for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.windows, ctx.notify,
               ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.learn):
         try:
@@ -684,6 +713,10 @@ def main():
     def shutdown():
         try:
             desktop_card.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            dock.close()
         except Exception:  # noqa: BLE001
             pass
         ctx.live.stop(wait=True)

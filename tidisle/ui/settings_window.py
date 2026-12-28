@@ -663,6 +663,7 @@ class SettingsWindow(QtWidgets.QDialog):
         set_autostart,
         updater: UpdateService,
         desktop_card=None,
+        dock=None,
         start_page: str | None = None,
         parent=None,
     ):
@@ -675,6 +676,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self._set_autostart = set_autostart
         self.updater = updater
         self.desktop_card = desktop_card
+        self.dock = dock
         self._fallback_card_store: CardStore | None = None
         self._changelog = load_changelog()
         self._changelog_signature: tuple | None = None
@@ -824,6 +826,7 @@ class SettingsWindow(QtWidgets.QDialog):
             ("island", G.EYE, "灵动岛"),
             ("pages", G.APPS, "页面显示"),
             ("card", G.FOLDER, "桌面卡片"),
+            ("dock", G.MONITOR, "底部 Dock"),
             ("system", G.GEAR, "系统"),
             ("update", G.REFRESH, "更新"),
         ]
@@ -862,6 +865,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self._build_island_page()
         self._build_pages_page()
         self._build_card_page()
+        self._build_dock_page()
         self._build_system_page()
         self._build_update_page()
 
@@ -1003,6 +1007,46 @@ class SettingsWindow(QtWidgets.QDialog):
         lay.addStretch(1)
         self._sync_card_ui()
 
+    def _build_dock_page(self):
+        area, lay = self._make_page(
+            "底部 Dock",
+            "桌面底部居中的液态玻璃快捷栏；固定应用沿用主页的应用启动器。",
+        )
+        self.sw_dock = Switch(bool(self._dock_enabled()))
+        self.sw_dock.toggled.connect(self._on_dock_enabled)
+        self.dock_mode_seg = _SegmentedField(["自动隐藏", "常驻显示"], height=30)
+        self.dock_mode_seg.setFixedWidth(230)
+        self.dock_mode_seg.changed.connect(self._on_dock_mode_changed)
+        self._add_group(lay, [
+            SettingRow(
+                G.MONITOR,
+                "显示底部 Dock",
+                "关闭后底部 Dock 不再出现",
+                self.sw_dock,
+            ),
+            SettingRow(
+                G.EYE,
+                "显示方式",
+                "自动隐藏：鼠标靠近屏幕底部居中区域时滑出，移开自动收回",
+                self.dock_mode_seg,
+            ),
+        ])
+        info = Card(radius=16, alpha=0.9)
+        ilay = QtWidgets.QVBoxLayout(info)
+        ilay.setContentsMargins(20, 14, 20, 14)
+        ilay.setSpacing(4)
+        self.dock_app_count_label = Label("", 13.5, W.DemiBold)
+        ilay.addWidget(self.dock_app_count_label)
+        ilay.addWidget(_WrappedLabel(
+            "固定应用在 config.json 的 launcher 中增删；悬停图标会放大，点击可启动应用或切到已打开的窗口，"
+            "正在运行的应用下方会显示指示点。",
+            11.5,
+            level=2,
+        ))
+        lay.addWidget(info)
+        lay.addStretch(1)
+        self._sync_dock_ui()
+
     def _build_system_page(self):
         area, lay = self._make_page("系统")
         self.sw_autostart = Switch(bool(self._autostart_enabled()))
@@ -1138,6 +1182,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self._set_switch(self.sw_auto_check, bool(cfg.get("update.auto_check", True)))
         self._set_switch(self.sw_auto_download, bool(cfg.get("update.auto_download", False)))
         self._sync_card_ui()
+        self._sync_dock_ui()
 
     def _on_theme_changed(self, index: int):
         mode = THEME_NAMES[index][0]
@@ -1192,6 +1237,52 @@ class SettingsWindow(QtWidgets.QDialog):
 
     def _on_card_items_changed(self, count: int):
         self._update_card_count(count)
+
+    # ------------------------------------------------------------------ 底部 Dock
+    def _dock_enabled(self) -> bool:
+        if self.dock is not None:
+            return bool(self.dock.enabled())
+        return bool(cfg.get("dock.enabled", True))
+
+    def _dock_auto_hide(self) -> bool:
+        if self.dock is not None:
+            return bool(self.dock.auto_hide())
+        return bool(cfg.get("dock.auto_hide", True))
+
+    @staticmethod
+    def _launcher_count() -> int:
+        raw = cfg.get("launcher") or []
+        if not isinstance(raw, list):
+            return 0
+        return sum(
+            1 for item in raw
+            if isinstance(item, dict) and str(item.get("path") or "").strip()
+        )
+
+    def _sync_dock_ui(self):
+        if not hasattr(self, "sw_dock"):
+            return
+        self._set_switch(self.sw_dock, self._dock_enabled())
+        self.dock_mode_seg.set_index(0 if self._dock_auto_hide() else 1)
+        count = self._launcher_count()
+        text = f"{count} 个固定应用" if count else "暂无固定应用"
+        self.dock_app_count_label.setText(text)
+        self.dock_app_count_label.setAccessibleName(text)
+
+    def _on_dock_enabled(self, checked: bool):
+        if self.dock is not None:
+            self.dock.set_enabled(bool(checked))
+        else:
+            cfg.set("dock.enabled", bool(checked))
+        self._sync_dock_ui()
+
+    def _on_dock_mode_changed(self, index: int):
+        auto = bool(index == 0)
+        if self.dock is not None:
+            self.dock.set_auto_hide(auto)
+        else:
+            cfg.set("dock.auto_hide", auto)
+        self._sync_dock_ui()
 
     def _on_card_enabled(self, checked: bool):
         if self.desktop_card is not None:

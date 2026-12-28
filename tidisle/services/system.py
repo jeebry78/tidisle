@@ -437,6 +437,15 @@ class WindowService(QtCore.QObject):
                 del self._icons[h]
         return out
 
+    def running_exes(self) -> set[str]:
+        """当前有可见窗口的应用进程名（小写），供 Dock 绘制运行指示点。"""
+        names: set[str] = set()
+        for window in self.list_windows():
+            exe = os.path.basename(str(window.get("exe") or "")).lower()
+            if exe:
+                names.add(exe)
+        return names
+
     def _icon(self, hwnd, path: str):
         if hwnd in self._icons and self._icons[hwnd] is not None:
             return self._icons[hwnd]

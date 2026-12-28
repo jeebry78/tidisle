@@ -1,0 +1,248 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from PySide6 import QtCore, QtGui, QtWidgets
+from PySide6.QtTest import QTest
+
+from tidisle.core.config import DEFAULTS, cfg
+from tidisle.services.updater import UpdateService
+from tidisle.ui.dock import Dock
+from tidisle.ui.glass import Backdrop
+from tidisle.ui.settings_window import SettingsWindow
+from tidisle.ui.theme import G
+
+Qt = QtCore.Qt
+
+
+class _StubPage:
+    def __init__(self, key: str, title: str):
+        self.key = key
+        self.title = title
+        self.glyph = G.HOME
+
+
+class _FakeIsland:
+    edge_strip = False
+
+    def __init__(self):
+        self.pages = [_StubPage("home", "主页")]
+        self.page_by_key = {page.key: page for page in self.pages}
+
+    def passthrough(self):
+        return False
+
+    def capture_visible(self):
+        return True
+
+    def expand_mode(self):
+        return "hover"
+
+    def set_expand_mode(self, mode):
+        pass
+
+    def set_edge_strip(self, on):
+        self.edge_strip = bool(on)
+        cfg.set("island.edge_strip", bool(on), save=False)
+
+    def set_passthrough(self, on):
+        pass
+
+    def set_capture_visible(self, on):
+        pass
+
+
+class DockTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.apps = []
+        for name, title in (("alpha.exe", "Alpha"), ("beta.exe", "Beta"), ("gamma.exe", "Gamma")):
+            path = self.root / name
+            path.write_bytes(b"fixture exe")
+            self.apps.append({"name": title, "path": str(path)})
+        self.data = {
+            "dock": {
+                "enabled": True,
+                "auto_hide": True,
+                "hide_delay_ms": 0,
+                "screen_name": "",
+            },
+            "launcher": [dict(item) for item in self.apps],
+            "island": {},
+            "desktop_card": {
+                "enabled": True,
+                "screen": 0,
+                "screen_name": "",
+                "edge": "right",
+                "pos": 0.5,
+                "hover_expand_ms": 0,
+                "collapse_delay_ms": 0,
+            },
+        }
+        self.data_patch = mock.patch.dict(cfg.data, self.data)
+        self.data_patch.start()
+        self.addCleanup(self.data_patch.stop)
+        self.save_patch = mock.patch.object(cfg, "save")
+        self.save_patch.start()
+        self.addCleanup(self.save_patch.stop)
+        self.motion_patch = mock.patch.dict(os.environ, {"TIDISLE_REDUCED_MOTION": "1"})
+        self.motion_patch.start()
+        self.addCleanup(self.motion_patch.stop)
+        self.backdrop_patches = [
+            mock.patch.object(Backdrop, "start", lambda self: None),
+            mock.patch.object(Backdrop, "request", lambda *args, **kwargs: None),
+        ]
+        for patch in self.backdrop_patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def make_dock(self, *, auto_hide: bool | None = None, running_fn=None):
+        if auto_hide is not None:
+            cfg.data["dock"]["auto_hide"] = bool(auto_hide)
+        opened = []
+        cursor = [QtCore.QPoint(5, 5)]
+        dock = Dock(
+            open_fn=lambda item: opened.append(dict(item)),
+            running_fn=running_fn or (lambda: set()),
+            cursor_fn=lambda: cursor[0],
+        )
+
+        def cleanup():
+            dock.close()
+            dock.deleteLater()
+            self.app.processEvents()
+
+        self.addCleanup(cleanup)
+        dock.start()
+        QTest.qWait(50)
+        dock._poll.stop()
+        return dock, opened, cursor
+
+    def make_settings(self, dock):
+        window = SettingsWindow(
+            _FakeIsland(),
+            [_StubPage("home", "主页")],
+            on_page_toggle=lambda *args: None,
+            on_reload=lambda: None,
+            autostart_enabled=lambda: False,
+            set_autostart=lambda value: None,
+            updater=UpdateService(current_version="1.0.0", can_install=False),
+            dock=dock,
+            start_page="dock",
+        )
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window._nav_host._t.stop)
+        return window
+
+    def test_always_mode_shows_dock_and_hover_magnifies(self):
+        dock, opened, cursor = self.make_dock(
+            auto_hide=False, running_fn=lambda: {"alpha.exe"}
+        )
+        self.assertTrue(dock.isVisible())
+        self.assertAlmostEqual(dock._reveal.x, 1.0, places=2)
+        self.assertEqual(len(dock._entries), 3)
+        self.assertGreater(dock._body_rect.width(), 100.0)
+        self.assertIn("alpha.exe", dock._running)
+
+        center = dock._icon_center_global(1).toPoint()
+        cursor[0] = center
+        dock._poll_cursor()
+        dock._poll_cursor()
+        QTest.qWait(40)
+        self.assertEqual(dock._hover_i, 1)
+        self.assertGreater(dock._mag[1].x, 1.3)
+        self.assertGreater(dock._mag[0].x, 1.05)
+        self.assertEqual(dock._hover_index_at(center), 1)
+
+        local = dock.mapFromGlobal(center)
+        QTest.mouseClick(
+            dock,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+            local,
+        )
+        QTest.qWait(20)
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(opened[0]["name"], "Beta")
+
+    def test_autohide_reveals_at_bottom_and_hides_after_leaving(self):
+        dock, _, cursor = self.make_dock(auto_hide=True)
+        self.assertTrue(dock.isVisible())
+        self.assertTrue(dock._hidden_handle())
+        self.assertAlmostEqual(dock._reveal.x, 0.0, places=2)
+
+        hot = dock._hot_zone()
+        cursor[0] = hot.center().toPoint()
+        dock._poll_cursor()
+        self.assertGreaterEqual(dock._reveal.target, 0.5)
+        self.assertAlmostEqual(dock._reveal.x, 1.0, places=2)
+        self.assertFalse(dock._hidden_handle())
+
+        cursor[0] = QtCore.QPoint(5, 5)
+        dock._poll_cursor()
+        dock._poll_cursor()
+        self.assertLess(dock._reveal.target, 0.5)
+        self.assertAlmostEqual(dock._reveal.x, 0.0, places=2)
+        self.assertTrue(dock._hidden_handle())
+
+    def test_reload_config_rebuilds_launcher_items(self):
+        dock, _, _ = self.make_dock(auto_hide=False)
+        self.assertEqual(len(dock._entries), 3)
+        old_width = dock.width()
+        cfg.data["launcher"] = [dict(self.apps[0])]
+        dock.reload_config()
+        QTest.qWait(20)
+        self.assertEqual(len(dock._entries), 1)
+        self.assertEqual(dock._entries[0].name, "Alpha")
+        self.assertLess(dock.width(), old_width)
+
+    def test_empty_launcher_renders_without_items(self):
+        cfg.data["launcher"] = []
+        dock, _, _ = self.make_dock(auto_hide=False)
+        self.assertEqual(dock._entries, [])
+        self.assertEqual(dock._mag, [])
+        self.assertTrue(dock.isVisible())
+        canvas = QtGui.QImage(dock.size(), QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+        canvas.fill(QtCore.Qt.GlobalColor.transparent)
+        dock.render(canvas)
+        self.assertGreater(canvas.height(), 50)
+
+    def test_dock_defaults_to_enabled_and_auto_hide(self):
+        self.assertTrue(DEFAULTS["dock"]["enabled"])
+        self.assertTrue(DEFAULTS["dock"]["auto_hide"])
+
+    def test_settings_dock_page_controls_dock(self):
+        dock, _, _ = self.make_dock(auto_hide=False)
+        window = self.make_settings(dock)
+        self.assertIn("dock", [nav[0] for nav in window._nav_defs])
+        index = next(i for i, nav in enumerate(window._nav_defs) if nav[0] == "dock")
+        self.assertEqual(window.stack.currentIndex(), index)
+        self.assertTrue(window.sw_dock.isChecked())
+        self.assertEqual(window.dock_mode_seg.index, 1)
+        self.assertEqual(window.dock_app_count_label.text(), "3 个固定应用")
+
+        window.sw_dock.setChecked(False)
+        QTest.qWait(30)
+        self.assertFalse(cfg.get("dock.enabled"))
+        self.assertFalse(dock.isVisible())
+        window.sw_dock.setChecked(True)
+        QTest.qWait(50)
+        self.assertTrue(cfg.get("dock.enabled"))
+        self.assertTrue(dock.isVisible())
+
+        window.dock_mode_seg.set_index(0, emit=True)
+        QTest.qWait(30)
+        self.assertTrue(cfg.get("dock.auto_hide"))
+        self.assertTrue(dock.auto_hide())
+
+
+if __name__ == "__main__":
+    unittest.main()
