@@ -11,6 +11,7 @@ import hmac
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -121,11 +122,31 @@ def _system_proxy() -> str | None:
         return None
 
 
+def _ssl_context() -> ssl.SSLContext:
+    """信任 Windows 系统证书存储和 certifi 根证书，保持完整 TLS 校验。
+
+    httpx 默认只信任 certifi；某些本机加速代理的根证书装在 Windows 证书库
+    而不是 certifi 里，只信任 certifi 时会报 unable to get local issuer
+    certificate。系统上下文会读取 Windows 证书库，同时仍验证证书链与主机名。
+    """
+    context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+    try:
+        import certifi
+    except ImportError:
+        return context
+    try:
+        context.load_verify_locations(cafile=certifi.where())
+    except (OSError, ssl.SSLError):
+        pass
+    return context
+
+
 def _client(timeout, headers: dict | None = None) -> httpx.Client:
     kwargs: dict = {
         "timeout": timeout,
         "follow_redirects": True,
         "headers": headers or {"User-Agent": USER_AGENT},
+        "verify": _ssl_context(),
     }
     proxy = _system_proxy()
     if proxy:

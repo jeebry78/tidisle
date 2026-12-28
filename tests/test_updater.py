@@ -1,7 +1,9 @@
 import hashlib
+import ssl
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PySide6 import QtWidgets
 
@@ -20,6 +22,7 @@ from tidisle.services.updater import (
     select_assets,
     verify_sha256,
 )
+from tidisle.services import updater as updater_module
 from tidisle.version import __version__
 
 
@@ -70,6 +73,21 @@ class UpdaterHelpersTests(unittest.TestCase):
             self.assertTrue(verify_sha256(path, digest))
             self.assertTrue(verify_sha256(path, digest.upper()))
             self.assertFalse(verify_sha256(path, "0" * 64))
+
+    def test_ssl_context_keeps_certificate_verification(self):
+        context = updater_module._ssl_context()
+        self.assertIsInstance(context, ssl.SSLContext)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        self.assertGreater(context.cert_store_stats()["x509_ca"], 0)
+
+    def test_http_client_uses_verified_ssl_context(self):
+        with mock.patch.object(updater_module.httpx, "Client") as client_class:
+            updater_module._client(5.0)
+        kwargs = client_class.call_args.kwargs
+        self.assertIsInstance(kwargs["verify"], ssl.SSLContext)
+        self.assertEqual(kwargs["verify"].verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(kwargs["verify"].check_hostname)
 
 
 class ChangelogTests(unittest.TestCase):
