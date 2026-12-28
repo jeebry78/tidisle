@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -326,6 +327,29 @@ def file_icon(path: str, size: int = 64) -> QtGui.QPixmap | None:
     return None if pm.isNull() else pm
 
 
+def launcher_pixmap(item: dict, size: int = 64, fallback_path: str = "") -> QtGui.QPixmap | None:
+    """解析 launcher 图标：支持 builtin: 资源、appx: 和普通文件图标。"""
+    spec = str(item.get("icon", "") or "")
+    if spec.startswith("builtin:"):
+        name = spec.split(":", 1)[1].strip()
+        if name:
+            asset = Path(__file__).resolve().parents[2] / "assets" / f"{name}.png"
+            # 内置图标直接读取图片内容；QFileIconProvider 会把 PNG 当成“图片文件”，
+            # 返回系统给 .png 的文件类型图标而不是图案本身。
+            pm = QtGui.QPixmap(str(asset))
+            if not pm.isNull():
+                return pm.scaled(
+                    size,
+                    size,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+        return None
+    if spec.startswith("appx:"):
+        return None
+    return file_icon(expand(spec) or fallback_path, size)
+
+
 _appx_cache: dict[str, str] = {}
 
 
@@ -361,7 +385,7 @@ class LaunchIcon(Hoverable):
         if str(icon_spec).startswith("appx:"):
             resolve_appx(icon_spec, self._set_icon)
         else:
-            self.pm = file_icon(expand(icon_spec) or self.path)
+            self.pm = launcher_pixmap(item, 64, self.path)
         self.setFixedSize(44, 44)
         self.setToolTip(item.get("name", os.path.basename(self.path)))
         self.setAccessibleName(item.get("name", os.path.basename(self.path)))

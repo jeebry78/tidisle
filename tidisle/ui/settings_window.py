@@ -13,13 +13,14 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.changelog import find_changelog, load_changelog, plain_changes, release_changes
 from ..core.config import CONFIG_PATH, DATA_DIR, cfg, expand
+from ..services import launcher
 from ..services.desktop_card import CardStore, MAX_ITEMS
 from ..services.updater import RELEASES_URL, UPDATE_OWNER, UPDATE_REPO, UpdateService
 from .anim import Spring, clamp
 from .branding import app_icon
 from .glass import Backdrop
 from .motion import Motion, play_window_entrance, reduced_motion
-from .pages.home import file_icon
+from .pages.home import launcher_pixmap
 from .theme import G, THEME_NAMES, W, icon_font, theme, ui_font
 from .widgets import (
     Card,
@@ -609,10 +610,10 @@ class SettingRow(QtWidgets.QWidget, Themed):
 class _DockAppIcon(QtWidgets.QWidget, Themed):
     """固定应用列表里的小图标；没有图标时显示名称首字。"""
 
-    def __init__(self, path: str, name: str, parent=None):
+    def __init__(self, item: dict, path: str, name: str, parent=None):
         super().__init__(parent)
         self.name = name
-        self.pm = file_icon(path, 64)
+        self.pm = launcher_pixmap(item, 64, path)
         self.setFixedSize(34, 34)
         self._hook_theme()
 
@@ -648,7 +649,7 @@ class _DockAppRow(QtWidgets.QWidget):
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(0, 2, 0, 2)
         lay.setSpacing(10)
-        lay.addWidget(_DockAppIcon(path, name, self), 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(_DockAppIcon(item, path, name, self), 0, Qt.AlignmentFlag.AlignVCenter)
         texts = QtWidgets.QVBoxLayout()
         texts.setContentsMargins(0, 0, 0, 0)
         texts.setSpacing(1)
@@ -722,6 +723,7 @@ class SettingsWindow(QtWidgets.QDialog):
         updater: UpdateService,
         desktop_card=None,
         dock=None,
+        desktop_icons=None,
         on_launcher_changed=None,
         start_page: str | None = None,
         parent=None,
@@ -736,6 +738,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self.updater = updater
         self.desktop_card = desktop_card
         self.dock = dock
+        self.desktop_icons = desktop_icons
         self._launcher_changed = on_launcher_changed
         self._fallback_card_store: CardStore | None = None
         self._changelog = load_changelog()
@@ -975,15 +978,15 @@ class SettingsWindow(QtWidgets.QDialog):
         self.theme_seg = _SegmentedField(["自动", "浅色", "深色", "胭脂", "晴空"], height=30)
         self.theme_seg.setFixedWidth(340)
         self.theme_seg.changed.connect(self._on_theme_changed)
-        self.sw_edge = Switch(bool(self.island.edge_strip))
-        self.sw_edge.toggled.connect(self._on_edge_strip)
+        self.sw_desktop_icons = Switch(bool(self._desktop_double_click_enabled()))
+        self.sw_desktop_icons.toggled.connect(self._on_desktop_double_click)
         self._add_group(lay, [
             SettingRow(G.SUN, "主题", "自动模式会跟随灵动岛背后的明暗切换", self.theme_seg),
             SettingRow(
                 G.MONITOR,
-                "收起时显示极简细边",
-                "灵动岛和桌面卡片收起后都只保留屏幕边缘的 4 像素细条",
-                self.sw_edge,
+                "双击桌面隐藏图标",
+                "双击桌面空白处切换桌面图标显示；双击桌面图标仍正常打开",
+                self.sw_desktop_icons,
             ),
         ])
         lay.addStretch(1)
@@ -1000,12 +1003,20 @@ class SettingsWindow(QtWidgets.QDialog):
         self.sw_capture.toggled.connect(self._on_capture_changed)
         self.sw_fullscreen = Switch(bool(cfg.get("island.hide_fullscreen", False)))
         self.sw_fullscreen.toggled.connect(self._on_fullscreen_changed)
+        self.sw_edge = Switch(bool(self.island.edge_strip))
+        self.sw_edge.toggled.connect(self._on_edge_strip)
 
         self._add_group(lay, [
             SettingRow(G.EYE, "展开方式", "长关后双击灵动岛可恢复悬停展开", self.expand_seg),
             SettingRow(G.POINTER, "可穿透", "鼠标穿过灵动岛，右键仍可打开菜单", self.sw_passthrough),
             SettingRow(G.IMAGE, "参与截图", "关闭后灵动岛不会出现在截图和录屏中", self.sw_capture),
             SettingRow(G.EYE_OFF, "全屏时隐藏", "游戏或全屏视频时自动隐藏", self.sw_fullscreen),
+            SettingRow(
+                G.MONITOR,
+                "收起时显示极简细边",
+                "收起后主灵动岛只在屏幕边缘保留 4 像素细条",
+                self.sw_edge,
+            ),
         ])
         lay.addStretch(1)
 
@@ -1029,6 +1040,8 @@ class SettingsWindow(QtWidgets.QDialog):
         )
         self.sw_card = Switch(self._card_enabled())
         self.sw_card.toggled.connect(self._on_card_enabled)
+        self.sw_card_edge = Switch(bool(self._card_edge_strip()))
+        self.sw_card_edge.toggled.connect(self._on_card_edge_strip)
         self.btn_card_reset = PillButton("回到右侧中央", G.REFRESH, parent=self, height=30)
         self.btn_card_reset.clicked.connect(self._reset_card_position)
 
@@ -1047,6 +1060,12 @@ class SettingsWindow(QtWidgets.QDialog):
 
         self._add_group(lay, [
             SettingRow(G.FOLDER, "显示桌面卡片", "关闭后桌面上的小岛和卡片都会隐藏", self.sw_card),
+            SettingRow(
+                G.MONITOR,
+                "收起时显示极简细边",
+                "收起后桌面卡片只在屏幕边缘保留 4 像素细条",
+                self.sw_card_edge,
+            ),
             SettingRow(G.POINTER, "位置", "拖动小岛或标题栏，松手自动弹性吸附并保存；贴左右边时转为竖向", self.btn_card_reset),
             SettingRow(G.ADD, "卡片项目", f"也可直接拖到小岛或卡片上；最多保存 {MAX_ITEMS} 项", actions),
         ])
@@ -1240,6 +1259,8 @@ class SettingsWindow(QtWidgets.QDialog):
         mode = self.island.expand_mode()
         self.expand_seg.set_index(expand_modes.index(mode) if mode in expand_modes else 0)
         self._set_switch(self.sw_edge, bool(self.island.edge_strip))
+        self._set_switch(self.sw_card_edge, bool(self._card_edge_strip()))
+        self._set_switch(self.sw_desktop_icons, self._desktop_double_click_enabled())
         self._set_switch(self.sw_passthrough, self.island.passthrough())
         self._set_switch(self.sw_capture, self.island.capture_visible())
         self._set_switch(self.sw_fullscreen, bool(cfg.get("island.hide_fullscreen", False)))
@@ -1266,8 +1287,23 @@ class SettingsWindow(QtWidgets.QDialog):
 
     def _on_edge_strip(self, checked: bool):
         self.island.set_edge_strip(bool(checked))
+
+    def _on_card_edge_strip(self, checked: bool):
         if self.desktop_card is not None:
-            self.desktop_card.refresh_edge_strip()
+            self.desktop_card.set_edge_strip(bool(checked))
+        else:
+            cfg.set("desktop_card.edge_strip", bool(checked))
+
+    def _desktop_double_click_enabled(self) -> bool:
+        if self.desktop_icons is not None:
+            return bool(self.desktop_icons.double_click_enabled())
+        return bool(cfg.get("desktop.double_click_hide_icons", True))
+
+    def _on_desktop_double_click(self, checked: bool):
+        if self.desktop_icons is not None:
+            self.desktop_icons.set_double_click_enabled(bool(checked))
+        else:
+            cfg.set("desktop.double_click_hide_icons", bool(checked))
 
     def _on_passthrough(self, checked: bool):
         self.island.set_passthrough(bool(checked))
@@ -1283,6 +1319,11 @@ class SettingsWindow(QtWidgets.QDialog):
         if self.desktop_card is not None:
             return bool(self.desktop_card.enabled())
         return bool(cfg.get("desktop_card.enabled", True))
+
+    def _card_edge_strip(self) -> bool:
+        if self.desktop_card is not None:
+            return bool(self.desktop_card.edge_strip)
+        return bool(cfg.get("desktop_card.edge_strip", False))
 
     def _card_store(self) -> CardStore:
         if self.desktop_card is not None:
@@ -1323,20 +1364,7 @@ class SettingsWindow(QtWidgets.QDialog):
 
     @staticmethod
     def _launcher_items() -> list[dict]:
-        raw = cfg.get("launcher") or []
-        if not isinstance(raw, list):
-            return []
-        return [
-            item for item in raw
-            if isinstance(item, dict) and str(item.get("path") or "").strip()
-        ]
-
-    @staticmethod
-    def _launcher_path_key(value) -> str | None:
-        text = expand(str(value or "")).strip()
-        if not text:
-            return None
-        return os.path.normcase(os.path.normpath(os.path.abspath(text)))
+        return launcher.items()
 
     def _rebuild_dock_app_list(self):
         if not hasattr(self, "_dock_apps_lay"):
@@ -1381,30 +1409,8 @@ class SettingsWindow(QtWidgets.QDialog):
             self.dock.reload_config()
 
     def _add_dock_app_paths(self, paths) -> int:
-        raw = cfg.get("launcher") or []
-        raw = list(raw) if isinstance(raw, list) else []
-        existing = {
-            key
-            for item in raw
-            if isinstance(item, dict)
-            for key in [self._launcher_path_key(item.get("path"))]
-            if key
-        }
-        added = 0
-        for value in paths or ():
-            text = expand(str(value or "")).strip()
-            if not text or not os.path.exists(text):
-                continue
-            normalized = os.path.normpath(os.path.abspath(text))
-            key = os.path.normcase(normalized)
-            if key in existing:
-                continue
-            name = os.path.splitext(os.path.basename(normalized))[0] or os.path.basename(normalized)
-            raw.append({"name": name or "应用", "path": normalized.replace("\\", "/")})
-            existing.add(key)
-            added += 1
+        added = launcher.add_paths(paths, allow_any=True)
         if added:
-            cfg.set("launcher", raw)
             self._after_launcher_change()
         return added
 
@@ -1428,26 +1434,10 @@ class SettingsWindow(QtWidgets.QDialog):
             QtWidgets.QMessageBox.information(self, "底部 Dock", "所选项目已经都在固定应用中。")
 
     def _remove_dock_app(self, index: int) -> bool:
-        items = self._launcher_items()
-        if not (0 <= index < len(items)):
-            return False
-        target = self._launcher_path_key(items[index].get("path"))
-        raw = cfg.get("launcher") or []
-        if not isinstance(raw, list):
-            return False
-        kept = [
-            item for item in raw
-            if not (
-                isinstance(item, dict)
-                and target is not None
-                and self._launcher_path_key(item.get("path")) == target
-            )
-        ]
-        if len(kept) == len(raw):
-            return False
-        cfg.set("launcher", kept)
-        self._after_launcher_change()
-        return True
+        removed = launcher.remove_at(index)
+        if removed:
+            self._after_launcher_change()
+        return removed
 
     def _on_dock_enabled(self, checked: bool):
         if self.dock is not None:

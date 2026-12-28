@@ -519,18 +519,33 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertLessEqual(subtitle.geometry().bottom(), next_widget.geometry().top() + 1)
         window.hide()
 
-    def test_appearance_edge_strip_controls_both_capsules(self):
+    def test_edge_strip_settings_are_separate_for_island_and_card(self):
         file = self.new_file("细边开关.txt")
         card, _, cursor = self.make_card([file], show=True)
         card._poll.stop()
         avail = card._scr.availableGeometry()
-        window = self.make_settings(card, "appearance")
-        self.assertTrue(window.stack.widget(0).isAncestorOf(window.sw_edge))
-        self.assertFalse(window.stack.widget(1).isAncestorOf(window.sw_edge))
+        window = self.make_settings(card, "island")
+        pages = {
+            key: window.stack.widget(index)
+            for index, (key, _, _) in enumerate(window._nav_defs)
+        }
+        self.assertFalse(pages["appearance"].isAncestorOf(window.sw_edge))
+        self.assertTrue(pages["island"].isAncestorOf(window.sw_edge))
+        self.assertTrue(pages["card"].isAncestorOf(window.sw_card_edge))
+        self.assertFalse(pages["island"].isAncestorOf(window.sw_card_edge))
+        self.assertFalse(card.edge_strip)
 
         window.sw_edge.setChecked(True)
         QTest.qWait(90)
         self.assertTrue(cfg.get("island.edge_strip"))
+        self.assertFalse(cfg.get("desktop_card.edge_strip"))
+        self.assertFalse(card.edge_strip)
+        self.assertFalse(card._strip_resting())
+        self.assertGreater(min(card._shape_rect.width(), card._shape_rect.height()), 30.0)
+
+        window.sw_card_edge.setChecked(True)
+        QTest.qWait(90)
+        self.assertTrue(cfg.get("desktop_card.edge_strip"))
         self.assertTrue(card.edge_strip)
         self.assertTrue(card._strip_resting())
         self.assertLessEqual(min(card._shape_rect.width(), card._shape_rect.height()), 4.7)
@@ -551,16 +566,21 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertTrue(card._strip_resting())
         self.assertLessEqual(min(card._shape_rect.width(), card._shape_rect.height()), 4.7)
 
-        window.sw_edge.setChecked(False)
+        window.sw_card_edge.setChecked(False)
         QTest.qWait(90)
-        self.assertFalse(cfg.get("island.edge_strip"))
+        self.assertFalse(cfg.get("desktop_card.edge_strip"))
+        self.assertTrue(cfg.get("island.edge_strip"))
         self.assertGreater(min(card._shape_rect.width(), card._shape_rect.height()), 30.0)
+
+        window.sw_edge.setChecked(False)
+        QTest.qWait(60)
+        self.assertFalse(cfg.get("island.edge_strip"))
 
     def test_strip_drag_restores_capsule_and_settles_back_to_strip(self):
         file = self.new_file("细边拖动.txt")
         card, _, cursor = self.make_card([file], show=True)
         card._poll.stop()
-        cfg.data["island"]["edge_strip"] = True
+        cfg.data["desktop_card"]["edge_strip"] = True
         card.refresh_edge_strip()
         QTest.qWait(60)
         self.assertTrue(card._strip_resting())

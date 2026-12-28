@@ -132,6 +132,7 @@ def main():
     from .services.audio import AudioService, BrightnessService
     from .services.clash import ClashService
     from .services.clipboard import ClipboardService
+    from .services.desktop_icons import DesktopIconsService
     from .services.mailcheck import MailCheckService
     from .services.media import MediaService
     from .services.notify import NotifyService
@@ -208,6 +209,19 @@ def main():
 
     dock = Dock(open_fn=open_dock_item, running_fn=ctx.windows.running_exes)
     ctx.dock = dock
+    desktop_icons = DesktopIconsService(app)
+    ctx.desktop_icons = desktop_icons
+
+    def on_desktop_icons_changed(hidden: bool):
+        island.activity(
+            {
+                "glyph": G.EYE_OFF if hidden else G.EYE,
+                "title": "桌面图标已隐藏" if hidden else "桌面图标已显示",
+            },
+            1.8,
+        )
+
+    desktop_icons.changed.connect(on_desktop_icons_changed)
 
     # ---------------- 媒体 ----------------
     media_st = {"key": None, "lyr": None, "prev_view": None, "playing": False}
@@ -395,6 +409,20 @@ def main():
     def refresh_launcher():
         P["home"].build_launcher()
         dock.reload_config()
+        if settings_win is not None:
+            sync_dock = getattr(settings_win, "_sync_dock_ui", None)
+            if callable(sync_dock):
+                sync_dock()
+
+    dock.launcher_changed.connect(refresh_launcher)
+    dock.apps_pinned.connect(
+        lambda count: island.activity(
+            {"glyph": G.ADD, "title": f"已固定 {count} 个应用到 Dock"}, 2.2
+        )
+    )
+    dock.notice.connect(
+        lambda text: island.activity({"glyph": G.MESSAGE, "title": text}, 2.2)
+    )
 
     def reload_cfg():
         cfg.load()
@@ -402,6 +430,7 @@ def main():
         theme.set_mode(cfg.get("island.theme", "auto"))
         desktop_card.reload_config()
         refresh_launcher()
+        desktop_icons.reload_config()
         island.register_hotkeys()
         ctx.weather.refresh()
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
@@ -430,6 +459,7 @@ def main():
             updater=ctx.updater,
             desktop_card=desktop_card,
             dock=dock,
+            desktop_icons=desktop_icons,
             on_launcher_changed=refresh_launcher,
             start_page=start_page,
         )
@@ -448,11 +478,6 @@ def main():
     desktop_card.settings_requested.connect(lambda: open_settings("card"))
     dock.settings_requested.connect(lambda: open_settings("dock"))
 
-    def set_edge_strip_shared(enabled: bool):
-        """外观里的极简细边同时作用于主灵动岛与桌面卡片胶囊。"""
-        island.set_edge_strip(bool(enabled))
-        desktop_card.refresh_edge_strip()
-
     def build_menu(menu: QtWidgets.QMenu):
         menu.addAction("设置…").triggered.connect(lambda: open_settings())
         menu.addSeparator()
@@ -467,6 +492,11 @@ def main():
         a = cm.addAction(("✓  " if desktop_card.enabled() else "    ") + "显示桌面卡片")
         a.triggered.connect(lambda: desktop_card.set_enabled(not desktop_card.enabled()))
         cm.addSeparator()
+        a = cm.addAction("收起时显示极简细边")
+        a.setCheckable(True)
+        a.setChecked(desktop_card.edge_strip)
+        a.triggered.connect(desktop_card.set_edge_strip)
+        cm.addSeparator()
         cm.addAction("回到右侧中央").triggered.connect(lambda _=False: desktop_card.reset_position())
         cm.addSeparator()
         cm.addAction("卡片设置…").triggered.connect(lambda: open_settings("card"))
@@ -477,6 +507,13 @@ def main():
         a.triggered.connect(lambda: dock.set_auto_hide(not dock.auto_hide()))
         dm.addSeparator()
         dm.addAction("Dock 设置…").triggered.connect(lambda: open_settings("dock"))
+        try:
+            icons_hidden = bool(desktop_icons.icons_hidden())
+        except Exception:  # noqa: BLE001
+            icons_hidden = False
+        menu.addAction("显示桌面图标" if icons_hidden else "隐藏桌面图标").triggered.connect(
+            lambda _=False: desktop_icons.toggle_icons()
+        )
         menu.addAction("编辑配置 config.json").triggered.connect(lambda: os.startfile(str(CONFIG_PATH)))  # noqa: S606
         menu.addAction("重新加载配置").triggered.connect(reload_cfg)
         tm = menu.addMenu("主题")
@@ -490,7 +527,7 @@ def main():
         a = menu.addAction("收起时显示极简细边")
         a.setCheckable(True)
         a.setChecked(island.edge_strip)
-        a.triggered.connect(set_edge_strip_shared)
+        a.triggered.connect(island.set_edge_strip)
         a = menu.addAction(("✓  " if island.passthrough() else "    ") + "可穿透")
         a.triggered.connect(lambda: island.set_passthrough(not island.passthrough()))
         a = menu.addAction(("✓  " if island.capture_visible() else "    ") + "参与截图")
@@ -705,6 +742,7 @@ def main():
     island.show()
     desktop_card.start()
     dock.start()
+    desktop_icons.start()
     for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.windows, ctx.notify,
               ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.learn):
         try:
@@ -721,6 +759,10 @@ def main():
             pass
         try:
             dock.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            desktop_icons.stop()
         except Exception:  # noqa: BLE001
             pass
         ctx.live.stop(wait=True)

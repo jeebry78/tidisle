@@ -17,10 +17,11 @@ from typing import Callable
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.config import cfg, expand
+from ..services import launcher
 from .anim import Spring, clamp
 from .glass import Backdrop
 from .motion import Motion
-from .pages.home import file_icon, resolve_appx
+from .pages.home import file_icon, launcher_pixmap, resolve_appx
 from .theme import W, ui_font, theme
 from .widgets import painter
 
@@ -100,6 +101,9 @@ class Dock(QtWidgets.QWidget):
 
     settings_requested = QtCore.Signal()
     items_changed = QtCore.Signal(int)
+    launcher_changed = QtCore.Signal()
+    apps_pinned = QtCore.Signal(int)
+    notice = QtCore.Signal(str)
 
     def __init__(
         self,
@@ -123,6 +127,7 @@ class Dock(QtWidgets.QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
+        self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setCursor(Qt.CursorShape.ArrowCursor)
 
@@ -279,7 +284,7 @@ class Dock(QtWidgets.QWidget):
 
             resolve_appx(spec, done)
             return
-        entry.icon = file_icon(expand(spec) or entry.path, 128)
+        entry.icon = launcher_pixmap(entry.item, 128, entry.path)
 
     def _layout(self):
         scr = self._scr
@@ -621,6 +626,67 @@ class Dock(QtWidgets.QWidget):
         self._menu_open = False
         self._hide_since = None
         self._poll_cursor()
+        self._kick()
+
+    # ------------------------------------------------------------------ 拖放固定应用
+    @staticmethod
+    def _drag_paths(mime) -> list[str]:
+        if mime is None or not mime.hasUrls():
+            return []
+        paths: list[str] = []
+        for url in mime.urls():
+            if not url.isLocalFile():
+                continue
+            local = url.toLocalFile()
+            if local and launcher.is_pinnable_app(local):
+                paths.append(local)
+        return paths
+
+    def _accept_drag(self, e) -> bool:
+        if not self._drag_paths(e.mimeData()):
+            e.ignore()
+            return False
+        # Dock 只是固定启动项，绝不接受“移动”，否则 Explorer 可能删掉桌面源文件。
+        if not (e.possibleActions() & Qt.DropAction.CopyAction):
+            e.ignore()
+            return False
+        e.setDropAction(Qt.DropAction.CopyAction)
+        e.accept()
+        if self.auto_hide() and self._reveal.target < 0.5:
+            self._reveal.to(1.0, *Motion.DOCK_REVEAL_SPRING)
+            self._running_at = 0.0
+            self._request_backdrop(urgent=True)
+            self._kick()
+        return True
+
+    def dragEnterEvent(self, e):
+        self._accept_drag(e)
+
+    def dragMoveEvent(self, e):
+        self._accept_drag(e)
+
+    def dragLeaveEvent(self, e):
+        e.accept()
+        self._poll_cursor()
+
+    def dropEvent(self, e):
+        paths = self._drag_paths(e.mimeData())
+        if not paths:
+            e.ignore()
+            return
+        if not (e.possibleActions() & Qt.DropAction.CopyAction):
+            e.ignore()
+            return
+        e.setDropAction(Qt.DropAction.CopyAction)
+        e.accept()
+        self._reveal.to(1.0, *Motion.DOCK_REVEAL_SPRING)
+        added = launcher.add_paths(paths, allow_any=False)
+        if added:
+            self.reload_config()
+            self.launcher_changed.emit()
+            self.apps_pinned.emit(added)
+        else:
+            self.notice.emit("这些应用已经在 Dock 中")
         self._kick()
 
     def _kick(self):

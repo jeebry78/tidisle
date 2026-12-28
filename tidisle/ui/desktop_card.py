@@ -504,8 +504,12 @@ class DesktopCard(QtWidgets.QWidget):
 
     @property
     def edge_strip(self) -> bool:
-        """与主灵动岛共用「收起时显示极简细边」设置。"""
-        return bool(cfg.get("island.edge_strip", False))
+        """桌面卡片自己的「收起时显示极简细边」设置。"""
+        return bool(cfg.get("desktop_card.edge_strip", False))
+
+    def set_edge_strip(self, enabled: bool):
+        cfg.set("desktop_card.edge_strip", bool(enabled))
+        self.refresh_edge_strip()
 
     def _strip_resting(self) -> bool:
         return (
@@ -529,7 +533,7 @@ class DesktopCard(QtWidgets.QWidget):
             self._kick()
 
     def refresh_edge_strip(self):
-        """外观里的极简细边一变更，桌面卡片立即跟着收起/恢复成正常胶囊。"""
+        """桌面卡片的极简细边设置一变更，立即收起/恢复成正常胶囊。"""
         self._sync_strip_mix()
         self._kick()
         self.update()

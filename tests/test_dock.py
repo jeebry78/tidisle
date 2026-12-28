@@ -265,6 +265,152 @@ class DockTests(unittest.TestCase):
         self.assertEqual(window.dock_app_count_label.text(), "3 个固定应用")
         self.assertEqual(window._dock_apps_lay.count(), 3)
 
+    def test_dragging_desktop_app_to_dock_pins_without_moving_source(self):
+        dock, _, _ = self.make_dock(auto_hide=True)
+        dock._poll.stop()
+        dropped = self.root / "zeta.lnk"
+        dropped.write_bytes(b"fixture shortcut")
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(dropped))])
+        enter = QtGui.QDragEnterEvent(
+            QtCore.QPoint(12, 12),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        dock.dragEnterEvent(enter)
+        self.assertTrue(enter.isAccepted())
+        self.assertEqual(enter.dropAction(), Qt.DropAction.CopyAction)
+        self.assertGreaterEqual(dock._reveal.target, 0.5)
+
+        pinned, changed, notices = [], [], []
+        dock.apps_pinned.connect(pinned.append)
+        dock.launcher_changed.connect(lambda: changed.append(True))
+        dock.notice.connect(notices.append)
+        drop = QtGui.QDropEvent(
+            QtCore.QPointF(12, 12),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        dock.dropEvent(drop)
+        self.assertTrue(drop.isAccepted())
+        self.assertEqual(pinned, [1])
+        self.assertEqual(changed, [True])
+        self.assertEqual(notices, [])
+        self.assertEqual(len(dock._entries), 4)
+        self.assertEqual(cfg.get("launcher")[-1]["name"], "zeta")
+        self.assertTrue(dropped.exists())
+
+        duplicate = QtGui.QDropEvent(
+            QtCore.QPointF(12, 12),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        dock.dropEvent(duplicate)
+        self.assertEqual(pinned, [1])
+        self.assertEqual(len(cfg.get("launcher")), 4)
+        self.assertEqual(notices, ["这些应用已经在 Dock 中"])
+        self.assertTrue(dropped.exists())
+
+    def test_dragging_non_app_file_to_dock_is_ignored(self):
+        dock, _, _ = self.make_dock(auto_hide=False)
+        document = self.root / "note.txt"
+        document.write_text("not an app", encoding="utf-8")
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(document))])
+        enter = QtGui.QDragEnterEvent(
+            QtCore.QPoint(12, 12),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        dock.dragEnterEvent(enter)
+        self.assertFalse(enter.isAccepted())
+        drop = QtGui.QDropEvent(
+            QtCore.QPointF(12, 12),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        dock.dropEvent(drop)
+        self.assertFalse(drop.isAccepted())
+        self.assertEqual(len(cfg.get("launcher")), 3)
+        self.assertEqual(len(dock._entries), 3)
+        self.assertTrue(document.exists())
+
+    def test_drop_never_accepts_move_only_drag(self):
+        dock, _, _ = self.make_dock(auto_hide=False)
+        source = self.root / "moveonly.lnk"
+        source.write_bytes(b"fixture shortcut")
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(source))])
+        enter = QtGui.QDragEnterEvent(
+            QtCore.QPoint(12, 12),
+            Qt.DropAction.MoveAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        dock.dragEnterEvent(enter)
+        self.assertFalse(enter.isAccepted())
+        drop = QtGui.QDropEvent(
+            QtCore.QPointF(12, 12),
+            Qt.DropAction.MoveAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        dock.dropEvent(drop)
+        self.assertFalse(drop.isAccepted())
+        self.assertEqual(len(cfg.get("launcher")), 3)
+        self.assertTrue(source.exists())
+
+    def test_builtin_recycle_bin_icon_is_loaded(self):
+        from tidisle.ui.pages.home import launcher_pixmap
+
+        pm = launcher_pixmap(
+            {"icon": "builtin:recycle_bin", "path": "shell:RecycleBinFolder"}, 64
+        )
+        self.assertIsNotNone(pm)
+        self.assertFalse(pm.isNull())
+        self.assertEqual(pm.width(), 64)
+        asset = (
+            Path(__file__).resolve().parents[1]
+            / "tidisle" / "assets" / "recycle_bin.png"
+        )
+        expected = QtGui.QPixmap(str(asset)).scaled(
+            64,
+            64,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self.assertEqual(pm.toImage(), expected.toImage())
+
+    def test_launcher_service_only_pins_programs_and_shortcuts(self):
+        from tidisle.services import launcher
+
+        folder = self.root / "folder"
+        folder.mkdir()
+        document = self.root / "note.txt"
+        document.write_text("x", encoding="utf-8")
+        shortcut = self.root / "app.lnk"
+        shortcut.write_bytes(b"fixture")
+        self.assertTrue(launcher.is_pinnable_app(str(shortcut)))
+        self.assertFalse(launcher.is_pinnable_app(str(folder)))
+        self.assertFalse(launcher.is_pinnable_app(str(document)))
+        self.assertFalse(launcher.is_pinnable_app("shell:RecycleBinFolder"))
+
+        self.assertEqual(launcher.add_paths([str(document), str(folder)]), 0)
+        self.assertEqual(launcher.add_paths([str(document)], allow_any=True), 1)
+        self.assertEqual(len(cfg.get("launcher")), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

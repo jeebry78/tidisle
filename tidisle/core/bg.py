@@ -69,7 +69,9 @@ def launch(path: str, args: list[str] | None = None) -> bool:
     """启动外部程序（不等待）。"""
     import os
     try:
-        if path.lower().endswith((".exe", ".bat", ".cmd")):
+        if path.lower().startswith("shell:"):
+            subprocess.Popen(["explorer.exe", path], creationflags=0x00000008 | 0x00000200)
+        elif path.lower().endswith((".exe", ".bat", ".cmd")):
             subprocess.Popen([path, *(args or [])], cwd=os.path.dirname(path) or None,
                              creationflags=0x00000008 | 0x00000200)  # DETACHED | NEW_PROCESS_GROUP
         else:

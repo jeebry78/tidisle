@@ -27,13 +27,18 @@
     "edge": "right",
     "pos": 0.5,
     "hover_expand_ms": 110,
-    "collapse_delay_ms": 260
+    "collapse_delay_ms": 260,
+    "edge_strip": false
   },
   "dock": {
     "enabled": true,
     "auto_hide": true,
     "hide_delay_ms": 360,
-    "screen_name": ""
+    "screen_name": "",
+    "default_apps_seeded": false
+  },
+  "desktop": {
+    "double_click_hide_icons": true
   },
   "hotkeys": {
     "toggle": "Ctrl+Alt+I",
@@ -175,8 +180,17 @@
   },
   "launcher": [
     {
+      "name": "回收站",
+      "path": "shell:RecycleBinFolder",
+      "icon": "builtin:recycle_bin"
+    },
+    {
       "name": "文件资源管理器",
       "path": "C:/Windows/explorer.exe"
+    },
+    {
+      "name": "Microsoft Edge",
+      "path": "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
     }
   ]
 }

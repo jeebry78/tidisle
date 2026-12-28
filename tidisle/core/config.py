@@ -15,6 +15,27 @@ CONFIG_PATH = ROOT / "config.json"
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
+
+def _default_edge_path() -> str:
+    candidates = []
+    for env_name in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(env_name)
+        if base:
+            candidates.append(os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"))
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return os.path.normpath(candidate).replace("\\", "/")
+    return "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+
+
+def default_launcher_items() -> list[dict]:
+    return [
+        {"name": "回收站", "path": "shell:RecycleBinFolder", "icon": "builtin:recycle_bin"},
+        {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},
+        {"name": "Microsoft Edge", "path": _default_edge_path()},
+    ]
+
+
 DEFAULTS: dict = {
     "island": {
         "edge": "top",              # top / bottom / left / right
@@ -33,7 +54,7 @@ DEFAULTS: dict = {
         "expand_mode": "hover",     # hover = 悬停展开 / always = 常驻展开 / never = 保持收起
         "pinned": False,            # 旧版"保持展开"（兼容）
         "compact_view": "clock",    # 收起态视图：clock / pet / music（滚轮切换）
-        "edge_strip": False,        # 收起时主灵动岛和桌面卡片都只显示 4 像素细边
+        "edge_strip": False,        # 收起时主灵动岛只在屏幕边缘保留 4 像素细条
         "auto_cycle_s": 30,         # 时间天气与小形象自动轮换的间隔（秒），0 = 不轮换
         "passthrough": False,       # 可穿透：鼠标穿过灵动岛，只响应右键（不影响展开 / 收起）
     },
@@ -45,12 +66,17 @@ DEFAULTS: dict = {
         "pos": 0.5,                 # 沿吸附边的位置 0..1
         "hover_expand_ms": 110,     # 鼠标停在小岛上多久后展开
         "collapse_delay_ms": 260,   # 鼠标离开多久后收起
+        "edge_strip": False,        # 收起时桌面卡片只在屏幕边缘保留 4 像素细条
     },
     "dock": {
         "enabled": True,            # 桌面底部的液态玻璃快捷 Dock
         "auto_hide": True,          # True = 鼠标靠近屏幕底部才滑出
         "hide_delay_ms": 360,       # 鼠标离开 Dock 多久后收回
         "screen_name": "",          # 留空 = 主显示器
+        "default_apps_seeded": False,  # 首次加载时补齐回收站/资源管理器/Edge
+    },
+    "desktop": {
+        "double_click_hide_icons": True,  # 双击桌面空白处切换桌面图标显示
     },
     "hotkeys": {
         "toggle": "Ctrl+Alt+I",
@@ -140,10 +166,44 @@ DEFAULTS: dict = {
         "auto_download": False,    # 发现新版本后在后台下载（默认关闭，安装前仍会提示）
         "check_interval_h": 6,     # 后台检查间隔（小时），0 = 只检查一次
     },
-    "launcher": [
-        {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},
-    ],
+    "launcher": default_launcher_items(),
 }
+
+
+def _launcher_key(value) -> str:
+    text = os.path.expandvars(os.path.expanduser(str(value or ""))).strip()
+    if not text:
+        return ""
+    if text.lower().startswith("shell:"):
+        return text.lower()
+    return os.path.normcase(os.path.normpath(os.path.abspath(text)))
+
+
+def merge_default_launcher(existing) -> list[dict]:
+    """一次性把三个默认应用按顺序放进固定列表，保留已有自定义项。"""
+    defaults = default_launcher_items()
+    raw = list(existing) if isinstance(existing, list) else []
+    used: set[int] = set()
+    result: list[dict] = []
+    for default in defaults:
+        key = _launcher_key(default["path"])
+        found = None
+        for index, item in enumerate(raw):
+            if index in used or not isinstance(item, dict):
+                continue
+            if _launcher_key(item.get("path")) == key:
+                found = dict(item)
+                used.add(index)
+                break
+        result.append(found if found is not None else dict(default))
+    default_keys = {_launcher_key(item["path"]) for item in defaults}
+    for index, item in enumerate(raw):
+        if index in used or not isinstance(item, dict):
+            continue
+        if _launcher_key(item.get("path")) in default_keys:
+            continue
+        result.append(dict(item))
+    return result
 
 
 def _merge(base: dict, over: dict) -> dict:
@@ -171,9 +231,13 @@ class Config(QtCore.QObject):
 
     def load(self):
         user = {}
-        if CONFIG_PATH.exists():
+        exists = CONFIG_PATH.exists()
+        parsed = False
+        if exists:
             try:
-                user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                user = loaded if isinstance(loaded, dict) else {}
+                parsed = isinstance(loaded, dict)
             except Exception as e:  # noqa: BLE001
                 print("config.json 解析失败，使用默认值：", e)
         if isinstance(user, dict):
@@ -187,10 +251,35 @@ class Config(QtCore.QObject):
                 for key in ("last_tab", "default_tab"):
                     if island.get(key) in ("stock", "usage"):
                         island[key] = "home"
+        seeded = False
+        migrated_edge_strip = False
+        if parsed and isinstance(user, dict):
+            # 极简细边从共享开关拆成两项：旧配置首次加载时把共享值复制给桌面卡片；
+            # 之后两边各自保存，不再相互影响。
+            island_cfg = user.get("island")
+            if isinstance(island_cfg, dict) and "edge_strip" in island_cfg:
+                card_cfg = user.get("desktop_card")
+                if not isinstance(card_cfg, dict):
+                    card_cfg = {}
+                    user["desktop_card"] = card_cfg
+                if "edge_strip" not in card_cfg:
+                    card_cfg["edge_strip"] = bool(island_cfg.get("edge_strip"))
+                    migrated_edge_strip = True
         with self._lock:
             self.data = _merge(DEFAULTS, user)
-        if not CONFIG_PATH.exists():
-            self.save()
+            dock_cfg = self.data.get("dock")
+            if not isinstance(dock_cfg, dict):
+                dock_cfg = {}
+                self.data["dock"] = dock_cfg
+            if not bool(dock_cfg.get("default_apps_seeded", False)):
+                self.data["launcher"] = merge_default_launcher(self.data.get("launcher"))
+                dock_cfg["default_apps_seeded"] = True
+                seeded = True
+        if not exists or (parsed and (seeded or migrated_edge_strip)):
+            try:
+                self.save()
+            except OSError:
+                pass
 
     def save(self):
         with self._lock:
