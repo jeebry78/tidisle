@@ -13,6 +13,7 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .anim import Spring, clamp
+from .motion import Motion
 from .theme import W, icon_font, theme, ui_font
 from .widgets import IconButton, painter
 
@@ -37,7 +38,7 @@ class NavBar(QtWidgets.QWidget):
         self.set_items(items, items[0][0])
         self._press_pos: QtCore.QPoint | None = None
         self._lp = QtCore.QTimer(self, singleShot=True, interval=LONG_PRESS_MS, timeout=self._long_press)
-        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._t = QtCore.QTimer(self, interval=Motion.FRAME_MS, timeout=self._tick)
         self._last = time.perf_counter()
         theme.changed.connect(self.update)
 

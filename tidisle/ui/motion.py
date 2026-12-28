@@ -25,6 +25,8 @@ class Motion:
     CONTROL_MS = 160
     PANEL_ENTER_MS = 200
     PANEL_EXIT_MS = 140
+    # 主动画驱动间隔：约 120Hz 目标，空闲态仍由各控件降低频率。
+    FRAME_MS = 8
 
     HOVER_SPRING = (420.0, 1.0, 0.01)
     PRESS_SPRING = (600.0, 0.7, 0.01)
@@ -33,8 +35,8 @@ class Motion:
     PROGRESS_SPRING = (520.0, 1.0, 0.002)
     NAV_SPRING = (520.0, 0.82, 0.002)
     # 灵动岛主转场只存 (stiffness, damping_ratio)：继续保持液态手感，
-    # 但把“一眼闪过”的展开拉到约 250ms 起、收起约 220ms 起，内容再接力淡入。
-    ISLAND_ENTER_SPRING = (280.0, 0.78)
+    # 展开约 290ms 首达、收起约 300ms 首达，内容再接力淡入。
+    ISLAND_ENTER_SPRING = (240.0, 0.82)
     ISLAND_EXIT_SPRING = (320.0, 0.85)
 
     ENTER_EASING = QtCore.QEasingCurve.Type.OutCubic

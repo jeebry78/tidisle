@@ -302,7 +302,7 @@ class Island(QtWidgets.QWidget):
         # ---- 计时器 ----
         self.timer = QtCore.QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self.timer.setInterval(16)
+        self.timer.setInterval(Motion.FRAME_MS)
         self.timer.timeout.connect(self._tick)
         self.poll = QtCore.QTimer(self, interval=25, timeout=self._poll_hover)
         self.lp_timer = QtCore.QTimer(self, singleShot=True, interval=420, timeout=self._long_press)
@@ -594,9 +594,13 @@ class Island(QtWidgets.QWidget):
         if not self.timer.isActive():
             self._last = time.perf_counter()
             self.timer.start()
-        elif reduced_motion() and self.timer.interval() > 16:
-            self._last = time.perf_counter()
-            self.timer.setInterval(16)
+        elif reduced_motion():
+            if self.timer.interval() > 16:
+                self._last = time.perf_counter()
+                self.timer.setInterval(16)
+        elif self.timer.interval() > Motion.FRAME_MS:
+            # 交互开始立即提高采样频率，不等下一次低频 tick。
+            self.timer.setInterval(Motion.FRAME_MS)
 
     def _needs_frames(self) -> bool:
         if reduced_motion():
@@ -709,12 +713,12 @@ class Island(QtWidgets.QWidget):
             self.timer.setInterval(1000)
         elif not self._needs_frames() and self.mode == "anchored":
             self.timer.stop()
-            self.timer.setInterval(16)
+            self.timer.setInterval(Motion.FRAME_MS)
         elif self.mode == "anchored" and self.sw.rest and self.sh.rest and not self.expanded:
             # 只有常态动画：表情 / 音乐律动 / 提醒时 60fps，空闲（只有圆角呼吸）时 30fps
             self.timer.setInterval(16 if self.compact.busy() else 33)
         else:
-            self.timer.setInterval(16)
+            self.timer.setInterval(Motion.FRAME_MS)
 
     # ================================================================ 形状计算
     def _nearest_edge(self, body: QtCore.QRectF) -> tuple[str, float]:
@@ -1172,7 +1176,7 @@ class Island(QtWidgets.QWidget):
                     return
                 if self._out_since is None:
                     self._out_since = now
-                elif (now - self._out_since) * 1000 >= cfg.get("island.collapse_delay_ms", 450):
+                elif (now - self._out_since) * 1000 >= cfg.get("island.collapse_delay_ms", 180):
                     self._out_since = None
                     self.collapse()
 

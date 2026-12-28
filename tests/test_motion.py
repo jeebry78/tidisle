@@ -5,7 +5,7 @@ from unittest import mock
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
-from tidisle.core.config import cfg
+from tidisle.core.config import DEFAULTS, cfg
 from tidisle.services.updater import UpdateService
 from tidisle.ui.anim import Spring
 from tidisle.ui.island import Island
@@ -317,7 +317,12 @@ class ReducedMotionIslandTests(unittest.TestCase):
         self.assertTrue(island.expanded)
         self.assertAlmostEqual(island.sw.k, Motion.ISLAND_ENTER_SPRING[0])
         self.assertAlmostEqual(island.sh.k, Motion.ISLAND_ENTER_SPRING[0])
+        self.assertEqual(island.timer.interval(), Motion.FRAME_MS)
         island.timer.stop()
+
+    def test_default_collapse_delay_is_shortened(self):
+        self.assertEqual(DEFAULTS["island"]["collapse_delay_ms"], 180)
+        self.assertLess(Motion.FRAME_MS, 16)
 
     def test_reduced_motion_expands_instantly_and_keeps_low_rate_refresh(self):
         island = self.make_island()

@@ -49,7 +49,7 @@ class Switch(QtWidgets.QAbstractButton, Themed):
         self._hover = Spring(0.0, *Motion.HOVER_SPRING)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self._last = time.perf_counter()
-        self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._timer = QtCore.QTimer(self, interval=Motion.FRAME_MS, timeout=self._tick)
         self._hook_theme()
         self._focus_ring = FocusRing(self, radius=13, color=lambda: theme.text(0.9))
         self.toggled.connect(self._animate_state)
@@ -273,7 +273,7 @@ class _ProgressBar(QtWidgets.QWidget, Themed):
         self.value = 0.0
         self.shown = Spring(0.0, *Motion.PROGRESS_SPRING)
         self._last = time.perf_counter()
-        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._t = QtCore.QTimer(self, interval=Motion.FRAME_MS, timeout=self._tick)
         self.setFixedHeight(8)
         self.setMinimumWidth(120)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
@@ -329,7 +329,7 @@ class _SpringButton(QtWidgets.QAbstractButton, Themed):
         self._hover = Spring(0.0, *Motion.HOVER_SPRING)
         self._press = Spring(0.0, *Motion.PRESS_SPRING)
         self._last = time.perf_counter()
-        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._t = QtCore.QTimer(self, interval=Motion.FRAME_MS, timeout=self._tick)
         self._hook_theme()
         self._focus_ring = FocusRing(self, radius=self._focus_radius, color=self._focus_color)
         self.pressed.connect(self._press_down)
@@ -447,7 +447,7 @@ class _SettingsNav(QtWidgets.QWidget, Themed):
         self._index = 0
         self._marker = Spring(0.0, *Motion.NAV_SPRING)
         self._last = time.perf_counter()
-        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._t = QtCore.QTimer(self, interval=Motion.FRAME_MS, timeout=self._tick)
         self._hook_theme()
 
     def set_buttons(self, buttons: list[_NavButton]):

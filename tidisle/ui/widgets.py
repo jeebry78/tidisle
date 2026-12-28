@@ -114,7 +114,7 @@ class Hoverable(QtWidgets.QWidget, Themed):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._hover = Spring(0, *Motion.HOVER_SPRING)
         self._press = Spring(0, *Motion.PRESS_SPRING)
-        self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._timer = QtCore.QTimer(self, interval=Motion.FRAME_MS, timeout=self._tick)
         self._last = time.perf_counter()
         self._hook_theme()
         self._focus_ring = FocusRing(
@@ -380,7 +380,7 @@ class Slider(QtWidgets.QWidget, Themed):
         if not self.accessibleName():
             self.setAccessibleName("滑块")
         self._focus_ring = FocusRing(self, radius=lambda: self.height() / 2)
-        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._t = QtCore.QTimer(self, interval=Motion.FRAME_MS, timeout=self._tick)
         self._last = time.perf_counter()
         self._hook_theme()
 
@@ -515,10 +515,15 @@ class Tile(Hoverable):
             self._kick()
 
     def _tick(self):
-        self.on_spring.step(0.016)
-        super()._tick()
-        if not self.on_spring.rest and not self._timer.isActive():
-            self._timer.start()
+        now = time.perf_counter()
+        dt = min(0.05, max(0.0, now - self._last))
+        self._last = now
+        self.on_spring.step(dt)
+        self._hover.step(dt)
+        self._press.step(dt)
+        self.update()
+        if self._hover.rest and self._press.rest and self.on_spring.rest:
+            self._timer.stop()
 
     def paintEvent(self, e):
         p = painter(self)
@@ -577,6 +582,7 @@ class Segmented(QtWidgets.QWidget, Themed):
         self.pos_ = Spring(0, *Motion.SEGMENT_SPRING)
         self.hover = [Spring(0.0, *Motion.HOVER_SPRING) for _ in items]
         self._hover_i = -1
+        self._last = time.perf_counter()
         self.setFixedHeight(height)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
@@ -586,7 +592,7 @@ class Segmented(QtWidgets.QWidget, Themed):
         self._focus_ring = FocusRing(self, radius=lambda: self.height() / 2)
         fm = QtGui.QFontMetrics(ui_font(12, W.Medium))
         self.setMinimumWidth(sum(fm.horizontalAdvance(t) + 24 for t in items))
-        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._t = QtCore.QTimer(self, interval=Motion.FRAME_MS, timeout=self._tick)
         self._hook_theme()
 
     def set_index(self, i: int, emit: bool = False):
@@ -601,12 +607,16 @@ class Segmented(QtWidgets.QWidget, Themed):
 
     def _kick(self):
         if not self._t.isActive() and (not self.pos_.rest or any(not s.rest for s in self.hover)):
+            self._last = time.perf_counter()
             self._t.start()
 
     def _tick(self):
-        self.pos_.step(0.016)
+        now = time.perf_counter()
+        dt = min(0.05, max(0.0, now - self._last))
+        self._last = now
+        self.pos_.step(dt)
         for spring in self.hover:
-            spring.step(0.016)
+            spring.step(dt)
         self.update()
         if self.pos_.rest and all(spring.rest for spring in self.hover):
             self._t.stop()
