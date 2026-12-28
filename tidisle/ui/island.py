@@ -1172,8 +1172,7 @@ class Island(QtWidgets.QWidget):
                     return
                 if self._out_since is None:
                     self._out_since = now
-                delay_ms = max(0.0, float(cfg.get("island.collapse_delay_ms", 0) or 0))
-                if delay_ms <= 0 or (now - self._out_since) * 1000 >= delay_ms:
+                elif (now - self._out_since) * 1000 >= cfg.get("island.collapse_delay_ms", 450):
                     self._out_since = None
                     self.collapse()
 

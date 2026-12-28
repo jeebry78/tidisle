@@ -10,6 +10,7 @@ from tidisle.services.updater import UpdateService
 from tidisle.ui.anim import Spring
 from tidisle.ui.island import Island
 from tidisle.ui.motion import Motion, play_window_entrance, reduced_motion
+from tidisle.ui.nav import NavBar
 from tidisle.ui.pages.base import Page
 from tidisle.ui.settings_window import (
     SettingsWindow,
@@ -203,6 +204,35 @@ class ControlMotionTests(unittest.TestCase):
             )
             self.assertTrue(ring.isHidden())
 
+    def test_nav_tab_hover_clears_immediately_on_leave(self):
+        nav = NavBar([("home", G.HOME, "主页"), ("msg", G.MESSAGE, "消息")])
+        nav.resize(420, 36)
+        self.addCleanup(nav.deleteLater)
+        self.addCleanup(nav._t.stop)
+        rects = nav._rects()
+
+        def move_to(point):
+            event = QtGui.QMouseEvent(
+                QtCore.QEvent.Type.MouseMove,
+                point,
+                point,
+                QtCore.Qt.MouseButton.NoButton,
+                QtCore.Qt.MouseButton.NoButton,
+                QtCore.Qt.KeyboardModifier.NoModifier,
+            )
+            nav.mouseMoveEvent(event)
+
+        move_to(rects[1].center())
+        self.assertEqual(nav._hover_i, 1)
+        self.assertEqual(nav.hover[1].target, 1.0)
+        move_to(rects[0].center())
+        self.assertEqual(nav._hover_i, 0)
+        self.assertEqual(nav.hover[1].x, 0.0)      # 旧标签立即清除
+        self.assertEqual(nav.hover[0].target, 1.0)
+        nav.leaveEvent(QtCore.QEvent(QtCore.QEvent.Type.Leave))
+        self.assertEqual(nav._hover_i, -1)
+        self.assertEqual(nav.hover[0].x, 0.0)
+
 
 class SettingsMotionTests(unittest.TestCase):
     @classmethod
@@ -301,13 +331,13 @@ class ReducedMotionIslandTests(unittest.TestCase):
         self.assertEqual(island.timer.interval(), 1000)
         island.timer.stop()
 
-    def test_zero_collapse_delay_collapses_on_first_outside_poll(self):
+    def test_collapse_waits_for_configured_delay(self):
         page = Page()
         page.key = page.title = "home"
         settings = {
             "expand_mode": "hover",
             "hover_expand_ms": 0,
-            "collapse_delay_ms": 0,
+            "collapse_delay_ms": 320,
         }
         with mock.patch.dict(cfg.data, island=settings), mock.patch.object(cfg, "save"):
             island = Island([page])
@@ -318,6 +348,10 @@ class ReducedMotionIslandTests(unittest.TestCase):
             outside = island.body.center().toPoint() + island._win_origin + QtCore.QPoint(900, 680)
             with mock.patch.object(QtGui.QCursor, "pos", return_value=outside), \
                     mock.patch("tidisle.ui.island.user32.GetAsyncKeyState", return_value=0):
+                island._poll_hover()
+                self.assertTrue(island.expanded)
+                self.assertIsNotNone(island._out_since)
+                island._out_since -= 0.5       # 模拟已经离开超过 320ms
                 island._poll_hover()
             self.assertFalse(island.expanded)
 

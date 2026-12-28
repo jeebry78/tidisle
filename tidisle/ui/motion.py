@@ -35,7 +35,7 @@ class Motion:
     # 灵动岛主转场只存 (stiffness, damping_ratio)：继续保持液态手感，
     # 但把“一眼闪过”的展开拉到约 250ms 起、收起约 220ms 起，内容再接力淡入。
     ISLAND_ENTER_SPRING = (280.0, 0.78)
-    ISLAND_EXIT_SPRING = (460.0, 0.82)
+    ISLAND_EXIT_SPRING = (320.0, 0.85)
 
     ENTER_EASING = QtCore.QEasingCurve.Type.OutCubic
     EXIT_EASING = QtCore.QEasingCurve.Type.InCubic

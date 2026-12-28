@@ -156,7 +156,8 @@ class NavBar(QtWidgets.QWidget):
         i = self._hit(e.position())
         if i != self._hover_i:
             if self._hover_i >= 0:
-                self.hover[self._hover_i].to(0)
+                # 顶部标签切换频繁：移开后立即清掉旧悬停，不再慢慢淡出拖尾。
+                self.hover[self._hover_i].snap(0)
             if i >= 0:
                 self.hover[i].to(1)
             self._hover_i = i
@@ -169,7 +170,7 @@ class NavBar(QtWidgets.QWidget):
 
     def leaveEvent(self, e):
         if self._hover_i >= 0:
-            self.hover[self._hover_i].to(0)
+            self.hover[self._hover_i].snap(0)
             self._hover_i = -1
             self._kick()
 
