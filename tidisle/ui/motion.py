@@ -44,6 +44,8 @@ class Motion:
     # 桌面小岛松手后的边缘吸附：法向低阻尼撞边回弹，沿边方向轻一些。
     CARD_SNAP_GAP_SPRING = (300.0, 0.38)
     CARD_SNAP_ALONG_SPRING = (240.0, 0.74)
+    # 桌面小岛从横向胶囊翻成竖向胶囊时的弹簧。
+    CARD_ORIENT_SPRING = (300.0, 0.72)
 
     ENTER_EASING = QtCore.QEasingCurve.Type.OutCubic
     EXIT_EASING = QtCore.QEasingCurve.Type.InCubic

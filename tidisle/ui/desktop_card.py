@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
 """桌面卡片：桌面上常驻的液态玻璃小岛，悬停后展开成收纳卡片。
 
-收起时是一个可见的圆角小胶囊，按住小岛或展开后的标题栏可以自由拖动，
-位置按屏幕和相对坐标保存。窗口是一个透明分层窗口，形状由弹簧驱动，从小岛
-长成圆角卡片；内容由普通 Qt 控件组成，但只在卡片完全展开后显示。卡片数据
-来自 ``CardStore``，只保存文件/文件夹/快捷方式的路径引用，不会移动或删除原文件。
+收起时是贴在屏幕边、带表面张力内凹圆角的小胶囊；贴左右边时旋转成竖向。
+拖动会让液桥拉长、收腰并断裂成小液滴，松手后由弹簧吸附到最近的边；位置按
+显示器和吸附边的比例保存。窗口是一个透明分层窗口，形状由弹簧和 ``shape``
+模块的液态几何驱动，从小岛长成贴边卡片；内容由普通 Qt 控件组成，但只在
+卡片完全展开后显示。卡片数据来自 ``CardStore``，只保存路径引用，不会移动
+或删除原文件。
 """
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import subprocess
 import time
@@ -22,6 +25,7 @@ from ..services.desktop_card import CardStore
 from .anim import Spring, clamp, lerp, smooth
 from .glass import Backdrop
 from .motion import Motion, reduced_motion
+from .shape import body_path, drip_path, edge_corners, neck_path
 from .theme import G, W, icon_font, theme, ui_font
 from .widgets import Card, Hoverable, IconButton, Label, ScrollArea, Themed, painter
 
@@ -29,8 +33,11 @@ Qt = QtCore.Qt
 
 CARD_W = 344
 CARD_H = 388
-SHADOW = 26
 PILL_W, PILL_H = 156.0, 42.0
+BREAK = 64.0
+JOIN = 26.0
+FILLET = 13.0
+LIQUID_PAD = 96.0
 EDGE_MARGIN = 8
 RADIUS = 24.0
 MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM = 16, 14, 12
@@ -391,7 +398,12 @@ class DesktopCard(QtWidgets.QWidget):
         self._scr = self._pick_initial_screen(screen)
         self.edge = "right"
         self.pos_frac = 0.5
+        self._orient = Spring(0.0, *Motion.CARD_ORIENT_SPRING, eps=0.001)
+        self._liquid_edge: str | None = None
+        self._neck_s = Spring(1.0, 520.0, 1.0, 0.01)
+        self._drips: list[dict] = []
         self._anchor = self._load_anchor()
+        self._liquid_edge = self.edge
         self.expanded = False
         self._fs_hidden = False
         self._drag_active = False
@@ -413,8 +425,8 @@ class DesktopCard(QtWidgets.QWidget):
         self._snap_D_normal = 0.0
         self._snap_gap: Spring | None = None
         self._snap_along: Spring | None = None
+        self._snap_expanded = False
         self._snap_squash = 0.0
-        self._snap_content_transform: tuple | None = None
         self._hover_since: float | None = None
         self._out_since: float | None = None
         self._built_signature: tuple | None = None
@@ -430,6 +442,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._shape_rect = QtCore.QRectF()
         self.path = QtGui.QPainterPath()
         self.locks: set[str] = set()
+        self._t0 = time.perf_counter()
         self._last = time.perf_counter()
 
         self._progress = Spring(0.0, *Motion.CARD_ENTER_SPRING, eps=0.0015)
@@ -477,13 +490,22 @@ class DesktopCard(QtWidgets.QWidget):
             return preferred
         return QtGui.QGuiApplication.primaryScreen() or (screens[0] if screens else None)
 
-    def _clamp_anchor(self, point: QtCore.QPointF, scr=None) -> QtCore.QPointF:
+    @staticmethod
+    def _orient_for_edge(edge: str) -> float:
+        return 1.0 if edge in ("left", "right") else 0.0
+
+    def _pill_dims(self, orient: float | None = None):
+        o = clamp(self._orient.x if orient is None else float(orient), 0.0, 1.0)
+        return lerp(PILL_W, PILL_H, o), lerp(PILL_H, PILL_W, o)
+
+    def _clamp_anchor(self, point: QtCore.QPointF, scr=None, dims=None) -> QtCore.QPointF:
         scr = scr or self._scr
         if scr is None:
             return QtCore.QPointF(point)
         avail = scr.availableGeometry()
-        lo_x, hi_x = avail.left() + PILL_W / 2.0, avail.right() + 1 - PILL_W / 2.0
-        lo_y, hi_y = avail.top() + PILL_H / 2.0, avail.bottom() + 1 - PILL_H / 2.0
+        pw, ph = dims if dims is not None else self._pill_dims()
+        lo_x, hi_x = avail.left() + pw / 2.0, avail.right() + 1 - pw / 2.0
+        lo_y, hi_y = avail.top() + ph / 2.0, avail.bottom() + 1 - ph / 2.0
         x = avail.left() + avail.width() / 2.0 if lo_x > hi_x else clamp(point.x(), lo_x, hi_x)
         y = avail.top() + avail.height() / 2.0 if lo_y > hi_y else clamp(point.y(), lo_y, hi_y)
         return QtCore.QPointF(x, y)
@@ -495,47 +517,111 @@ class DesktopCard(QtWidgets.QWidget):
         avail = scr.availableGeometry()
         frac = clamp(float(pos), 0.0, 1.0)
         if edge in ("left", "right"):
-            x = avail.left() + PILL_W / 2.0 if edge == "left" else avail.right() + 1 - PILL_W / 2.0
+            pw, ph = PILL_H, PILL_W
+            x = avail.left() + pw / 2.0 if edge == "left" else avail.right() + 1 - pw / 2.0
             y = avail.top() + frac * avail.height()
         else:
-            y = avail.top() + PILL_H / 2.0 if edge == "top" else avail.bottom() + 1 - PILL_H / 2.0
+            pw, ph = PILL_W, PILL_H
+            y = avail.top() + ph / 2.0 if edge == "top" else avail.bottom() + 1 - ph / 2.0
             x = avail.left() + frac * avail.width()
-        return self._clamp_anchor(QtCore.QPointF(x, y), scr)
+        return self._clamp_anchor(QtCore.QPointF(x, y), scr, dims=(pw, ph))
 
-    def _snap_anchor_to_edge(self, point: QtCore.QPointF, scr=None):
+    def _snap_anchor_to_edge(self, point: QtCore.QPointF, scr=None, probe_size=None):
         """把浮动中的小岛吸到最近的工作区边缘，返回（坐标, 边, 沿边比例）。"""
         scr = scr or self._scr
         if scr is None:
             return QtCore.QPointF(point), self.edge, self.pos_frac
         avail = scr.availableGeometry()
-        point = self._clamp_anchor(point, scr)
-        left = point.x() - PILL_W / 2.0
-        right = left + PILL_W
-        top = point.y() - PILL_H / 2.0
-        bottom = top + PILL_H
+        probe_w, probe_h = probe_size if probe_size is not None else self._pill_dims()
+        left = point.x() - probe_w / 2.0
+        right = left + probe_w
+        top = point.y() - probe_h / 2.0
+        bottom = top + probe_h
         gaps = {
             "top": top - avail.top(),
             "bottom": avail.bottom() + 1 - bottom,
             "left": left - avail.left(),
             "right": avail.right() + 1 - right,
         }
-        # 横向胶囊贴在上下边更自然；左右边稍提高代价，但靠得很近时仍会吸附。
-        weights = {"top": 1.0, "bottom": 1.0, "left": 1.35, "right": 1.35}
-        edge = min(gaps, key=lambda key: gaps[key] * weights[key])
-        if edge == "top":
-            snapped = QtCore.QPointF(point.x(), avail.top() + PILL_H / 2.0)
-        elif edge == "bottom":
-            snapped = QtCore.QPointF(point.x(), avail.bottom() + 1 - PILL_H / 2.0)
-        elif edge == "left":
-            snapped = QtCore.QPointF(avail.left() + PILL_W / 2.0, point.y())
+        # 小岛会跟着吸附边旋转成横向或竖向，所以四条边都按真实距离判定。
+        edge = min(gaps, key=gaps.get)
+        if edge in ("top", "bottom"):
+            lo, hi = avail.left() + PILL_W / 2.0, avail.right() + 1 - PILL_W / 2.0
+            x = (lo + hi) / 2.0 if lo > hi else clamp(point.x(), lo, hi)
+            y = avail.top() + PILL_H / 2.0 if edge == "top" else avail.bottom() + 1 - PILL_H / 2.0
+            snapped = QtCore.QPointF(x, y)
+            pos = (x - avail.left()) / max(1, avail.width())
         else:
-            snapped = QtCore.QPointF(avail.right() + 1 - PILL_W / 2.0, point.y())
-        snapped = self._clamp_anchor(snapped, scr)
-        if edge in ("left", "right"):
-            pos = (snapped.y() - avail.top()) / max(1, avail.height())
-        else:
-            pos = (snapped.x() - avail.left()) / max(1, avail.width())
+            lo, hi = avail.top() + PILL_W / 2.0, avail.bottom() + 1 - PILL_W / 2.0
+            y = (lo + hi) / 2.0 if lo > hi else clamp(point.y(), lo, hi)
+            x = avail.left() + PILL_H / 2.0 if edge == "left" else avail.right() + 1 - PILL_H / 2.0
+            snapped = QtCore.QPointF(x, y)
+            pos = (y - avail.top()) / max(1, avail.height())
         return snapped, edge, clamp(pos, 0.0, 1.0)
+
+    def _edge_line(self, edge: str, scr=None) -> float:
+        scr = scr or self._scr
+        if scr is None:
+            return 0.0
+        avail = scr.availableGeometry()
+        return {
+            "top": float(avail.top()),
+            "bottom": float(avail.bottom() + 1),
+            "left": float(avail.left()),
+            "right": float(avail.right() + 1),
+        }.get(edge, float(avail.right() + 1))
+
+    def _body_gap(self, edge: str, body_global: QtCore.QRectF) -> float:
+        """正数表示本体离吸附边还有多少像素，负数表示已经冲过边缘。"""
+        line = self._edge_line(edge)
+        if edge == "top":
+            return body_global.top() - line
+        if edge == "bottom":
+            return line - body_global.bottom()
+        if edge == "left":
+            return body_global.left() - line
+        return line - body_global.right()
+
+    def _nearest_edge(self, body_global: QtCore.QRectF):
+        edges = ("top", "bottom", "left", "right")
+        return min(((edge, self._body_gap(edge, body_global)) for edge in edges), key=lambda item: item[1])
+
+    def _pill_rect_local(self) -> QtCore.QRectF:
+        pw, ph = self._pill_dims()
+        c = self._pill_local.center()
+        return QtCore.QRectF(c.x() - pw / 2.0, c.y() - ph / 2.0, pw, ph)
+
+    def _reset_liquid_docked(self, *, clear_drips: bool = False):
+        self._liquid_edge = self.edge
+        self._neck_s.snap(1.0)
+        if clear_drips:
+            self._drips.clear()
+
+    def _break_liquid(self, body_global: QtCore.QRectF | None = None):
+        """液桥拉断：在旧吸附边留下一个正在缩回的小液滴。"""
+        edge = self._liquid_edge
+        if not edge:
+            return
+        if not reduced_motion() and self._neck_s.x > 0.05:
+            if body_global is None:
+                body_global = self._shape_rect.translated(QtCore.QPointF(self._win_origin))
+            horiz = edge in ("top", "bottom")
+            avail = self._scr.availableGeometry() if self._scr is not None else QtCore.QRect()
+            along = body_global.center().x() if horiz else body_global.center().y()
+            if horiz:
+                along = clamp(along, avail.left() + FILLET * 1.6, avail.right() + 1 - FILLET * 1.6)
+            else:
+                along = clamp(along, avail.top() + FILLET * 1.6, avail.bottom() + 1 - FILLET * 1.6)
+            r = Spring(7.5, 160.0, 0.45, 0.05)
+            r.to(0.0)
+            self._drips.append({
+                "edge": edge,
+                "line": self._edge_line(edge),
+                "c": along,
+                "r": r,
+            })
+        self._liquid_edge = None
+        self._neck_s.snap(0.0)
 
     def _load_anchor(self) -> QtCore.QPointF:
         edge = cfg.get("desktop_card.edge", "right")
@@ -547,6 +633,9 @@ class DesktopCard(QtWidgets.QWidget):
             pos = 0.5
         self.edge = edge
         self.pos_frac = clamp(pos, 0.0, 1.0)
+        self._orient.snap(self._orient_for_edge(edge))
+        self._liquid_edge = edge
+        self._neck_s.snap(1.0)
         return self._anchor_from_edge(self.edge, self.pos_frac)
 
     def _connect_screen_events(self):
@@ -577,6 +666,10 @@ class DesktopCard(QtWidgets.QWidget):
         self._disconnect_screen_events(self._scr)
         self._scr = screen
         self._connect_screen_events()
+        # 旧屏幕的边缘坐标在新屏幕上不再成立，跨屏时让液桥重新生长。
+        self._drips.clear()
+        self._liquid_edge = None
+        self._neck_s.snap(0.0)
         return True
 
     def _on_screen_geometry_changed(self, *args):
@@ -584,6 +677,8 @@ class DesktopCard(QtWidgets.QWidget):
             return
         if self._snapping:
             self._cancel_window_drag()
+        self._orient.snap(self._orient_for_edge(self.edge))
+        self._reset_liquid_docked(clear_drips=True)
         self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
         self._relayout()
 
@@ -592,26 +687,44 @@ class DesktopCard(QtWidgets.QWidget):
             return
         self._cancel_window_drag()
         self._set_screen(QtGui.QGuiApplication.primaryScreen())
+        self._orient.snap(self._orient_for_edge(self.edge))
+        self._reset_liquid_docked(clear_drips=True)
         self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
         self._relayout()
 
-    def _card_rect_for_anchor(self, anchor: QtCore.QPointF, scr=None):
+    def _card_rect_for_anchor(self, anchor: QtCore.QPointF, scr=None, edge: str | None = None):
         scr = scr or self._scr
         if scr is None:
             return QtCore.QRectF(), 0.0, 0.0
         avail = scr.availableGeometry()
         card_w = min(float(CARD_W), float(max(220, avail.width() - 2 * EDGE_MARGIN)))
         card_h = min(float(CARD_H), float(max(220, avail.height() - 2 * EDGE_MARGIN)))
-        card_x = clamp(
-            anchor.x() - card_w / 2.0,
-            avail.left() + EDGE_MARGIN,
-            avail.right() + 1 - EDGE_MARGIN - card_w,
-        )
-        card_y = clamp(
-            anchor.y() - card_h / 2.0,
-            avail.top() + EDGE_MARGIN,
-            avail.bottom() + 1 - EDGE_MARGIN - card_h,
-        )
+        if edge in ("left", "right"):
+            # 展开后的卡片也像主灵动岛一样贴住屏幕边缘，液桥从边缘直接长出来。
+            card_x = float(avail.left()) if edge == "left" else float(avail.right() + 1 - card_w)
+            card_y = clamp(
+                anchor.y() - card_h / 2.0,
+                avail.top() + EDGE_MARGIN,
+                avail.bottom() + 1 - EDGE_MARGIN - card_h,
+            )
+        elif edge in ("top", "bottom"):
+            card_y = float(avail.top()) if edge == "top" else float(avail.bottom() + 1 - card_h)
+            card_x = clamp(
+                anchor.x() - card_w / 2.0,
+                avail.left() + EDGE_MARGIN,
+                avail.right() + 1 - EDGE_MARGIN - card_w,
+            )
+        else:
+            card_x = clamp(
+                anchor.x() - card_w / 2.0,
+                avail.left() + EDGE_MARGIN,
+                avail.right() + 1 - EDGE_MARGIN - card_w,
+            )
+            card_y = clamp(
+                anchor.y() - card_h / 2.0,
+                avail.top() + EDGE_MARGIN,
+                avail.bottom() + 1 - EDGE_MARGIN - card_h,
+            )
         return QtCore.QRectF(card_x, card_y, card_w, card_h), card_w, card_h
 
     def _relayout(self):
@@ -620,15 +733,18 @@ class DesktopCard(QtWidgets.QWidget):
             return
         self._anchor = self._clamp_anchor(self._anchor, scr)
         anchor = self._anchor
-        target, card_w, card_h = self._card_rect_for_anchor(anchor, scr)
+        target, card_w, card_h = self._card_rect_for_anchor(anchor, scr, self.edge)
         self._card_w, self._card_h = card_w, card_h
+        pw, ph = self._pill_dims()
         pill = QtCore.QRectF(
-            anchor.x() - PILL_W / 2.0,
-            anchor.y() - PILL_H / 2.0,
-            PILL_W,
-            PILL_H,
+            anchor.x() - pw / 2.0,
+            anchor.y() - ph / 2.0,
+            pw,
+            ph,
         )
-        union = target.united(pill).adjusted(-SHADOW, -SHADOW, SHADOW, SHADOW).toAlignedRect()
+        union = target.united(pill).adjusted(
+            -LIQUID_PAD, -LIQUID_PAD, LIQUID_PAD, LIQUID_PAD
+        ).toAlignedRect()
         self._pill_global = QtCore.QRectF(pill)
         self._target_global = QtCore.QRectF(target)
         self._window_rect = QtCore.QRect(union)
@@ -673,9 +789,12 @@ class DesktopCard(QtWidgets.QWidget):
         self._cancel_window_drag()
         self.edge = "right"
         self.pos_frac = 0.5
+        self._orient.snap(self._orient_for_edge(self.edge))
+        self._reset_liquid_docked(clear_drips=True)
         self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
         self._relayout()
         self._save_anchor_config()
+        self._kick()
         self.update()
 
     # ------------------------------------------------------------------ 界面搭建
@@ -767,14 +886,14 @@ class DesktopCard(QtWidgets.QWidget):
         if self._pill_local.isEmpty() or self._card_local.isEmpty():
             return
         p = clamp(self._progress.x, 0.0, 1.2)
-        a, b = self._pill_local, self._card_local
+        a, b = self._pill_rect_local(), self._card_local
         rect = QtCore.QRectF(
             lerp(a.x(), b.x(), p),
             lerp(a.y(), b.y(), p),
             lerp(a.width(), b.width(), p),
             lerp(a.height(), b.height(), p),
         )
-        self._snap_content_transform = None
+        # 松手撞到边缘时，法向弹簧的过冲量转成挤压形变；贴边一侧保持不动。
         if (
             self._snapping
             and self._snap_squash > 0.01
@@ -788,27 +907,89 @@ class DesktopCard(QtWidgets.QWidget):
                 nh = rect.height() + squash * 0.55
                 x = rect.right() - nw if edge == "right" else rect.left()
                 y = rect.center().y() - nh / 2.0
-                ax = rect.right() if edge == "right" else rect.left()
-                ay = rect.center().y()
             else:
                 nh = max(rect.height() * 0.55, rect.height() - squash * 0.6)
                 nw = rect.width() + squash * 0.9
                 x = rect.center().x() - nw / 2.0
                 y = rect.bottom() - nh if edge == "bottom" else rect.top()
-                ax = rect.center().x()
-                ay = rect.bottom() if edge == "bottom" else rect.top()
-            self._snap_content_transform = (
-                nw / max(1.0, rect.width()),
-                nh / max(1.0, rect.height()),
-                ax,
-                ay,
-            )
             rect = QtCore.QRectF(x, y, nw, nh)
-        radius = lerp(PILL_H / 2.0, RADIUS, smooth(clamp(p, 0.0, 1.0)))
-        radius = min(radius, rect.width() / 2.0, rect.height() / 2.0)
         self._shape_rect = rect
-        self.path = QtGui.QPainterPath()
-        self.path.addRoundedRect(rect, radius, radius)
+        body_global = rect.translated(QtCore.QPointF(self._win_origin))
+
+        # ---- 液桥状态：拖动时拉长/断裂并寻找新边缘，吸附时接近目标边重新长出 ----
+        if self._window_dragging and not self._snapping:
+            if self._liquid_edge:
+                if self._body_gap(self._liquid_edge, body_global) > BREAK:
+                    self._break_liquid(body_global)
+            if self._liquid_edge is None:
+                edge, gap = self._nearest_edge(body_global)
+                if gap < JOIN:
+                    self._liquid_edge = edge
+                    self._neck_s.snap(0.0)
+                    self._neck_s.to(1.0, 520.0, 1.0)
+        elif self._snapping:
+            edge = self._snap_edge
+            if self._liquid_edge and self._liquid_edge != edge:
+                self._break_liquid(body_global)
+            if self._liquid_edge is None:
+                if self._body_gap(edge, body_global) < JOIN:
+                    self._liquid_edge = edge
+                    self._neck_s.snap(0.0)
+                    self._neck_s.to(1.0, 520.0, 1.0)
+            elif self._body_gap(edge, body_global) > BREAK:
+                self._break_liquid(body_global)
+        elif self._liquid_edge is None:
+            self._liquid_edge = self.edge
+            self._neck_s.snap(1.0)
+
+        base_r = lerp(PILL_H / 2.0, RADIUS, smooth(clamp(p, 0.0, 1.0)))
+        base_r = min(base_r, rect.width() / 2.0, rect.height() / 2.0)
+        path = QtGui.QPainterPath()
+        if self._liquid_edge:
+            ne = self._liquid_edge
+            line = self._edge_line(ne)
+            gap_n = max(0.0, self._body_gap(ne, body_global))
+            t = clamp(gap_n / BREAK, 0.0, 1.0)
+            corner_r = base_r * smooth(t * 1.8)
+            corner_r = lerp(base_r, corner_r, self._neck_s.x)
+            radii = tuple(corner_r if flag else base_r for flag in edge_corners(ne))
+            fillet = FILLET
+            if (
+                not reduced_motion()
+                and not self.expanded
+                and not self._window_dragging
+                and not self._snapping
+                and self._neck_s.x > 0.5
+            ):
+                fillet *= 1.0 + 0.07 * math.sin((time.perf_counter() - self._t0) * 1.7)
+            horiz = ne in ("top", "bottom")
+            along_c = body_global.center().x() if horiz else body_global.center().y()
+            length = rect.width() if horiz else rect.height()
+            neck = neck_path(
+                ne, line, along_c, length, gap_n, t, self._neck_s.x, fillet, corner_r
+            )
+            path = body_path(rect, radii)
+            if not neck.isEmpty():
+                path = path.united(neck.translated(-QtCore.QPointF(self._win_origin)))
+        else:
+            path = body_path(rect, (base_r, base_r, base_r, base_r))
+
+        # 断开后残留在屏幕边缘、正在缩回的小水滴。
+        origin = QtCore.QPointF(self._win_origin)
+        for d in self._drips:
+            e = d["edge"]
+            horiz = e in ("top", "bottom")
+            if horiz:
+                local_line = d["line"] - origin.y()
+                local_c = d["c"] - origin.x()
+            else:
+                local_line = d["line"] - origin.x()
+                local_c = d["c"] - origin.y()
+            dp = drip_path(e, local_line, local_c, max(0.0, d["r"].x))
+            if not dp.isEmpty():
+                path = path.united(dp)
+        path.setFillRule(Qt.FillRule.WindingFill)
+        self.path = path
 
     def _inside(self, gp: QtCore.QPoint) -> bool:
         gf = QtCore.QPointF(gp)
@@ -827,6 +1008,9 @@ class DesktopCard(QtWidgets.QWidget):
             p.strokePath(sp, QtGui.QPen(QtGui.QColor(0, 0, 0, int(alpha * lift)), width))
 
         need = path.boundingRect().translated(QtCore.QPointF(self._win_origin)).toAlignedRect()
+        if self._scr is not None:
+            # 液桥会向屏幕外伸出约 1.5px；屏幕外本来就看不到，覆盖判断只看可见部分。
+            need = need.intersected(self._scr.geometry())
         state = self.backdrop.state
         brush = None
         if state[0] is not None and state[1].contains(need):
@@ -867,18 +1051,35 @@ class DesktopCard(QtWidgets.QWidget):
     def _paint_pill_content(self, p: QtGui.QPainter, alpha: float):
         if alpha <= 0.01:
             return
-        rect = self._pill_local
+        # 挤压吸附时内容跟着形变身体一起压扁；其余时刻留在胶囊原位，淡出时不会被拉成长卡。
+        if self._snapping and not self.expanded and self._progress.x < 0.05:
+            body = self._shape_rect
+            if body.isEmpty():
+                return
+            rect = QtCore.QRectF(body.center().x() - PILL_W / 2.0, body.center().y() - PILL_H / 2.0, PILL_W, PILL_H)
+        else:
+            pw, ph = self._pill_dims()
+            c = self._pill_local.center()
+            rect = QtCore.QRectF(c.x() - PILL_W / 2.0, c.y() - PILL_H / 2.0, PILL_W, PILL_H)
+            body = QtCore.QRectF(c.x() - pw / 2.0, c.y() - ph / 2.0, pw, ph)
         if rect.isEmpty():
             return
         p.save()
         p.setOpacity(max(0.0, min(1.0, alpha)))
         p.setClipPath(self.path)
-        transform = self._snap_content_transform
-        if transform is not None:
-            sx, sy, ax, ay = transform
-            p.translate(ax, ay)
-            p.scale(max(0.01, sx), max(0.01, sy))
-            p.translate(-ax, -ay)
+        # 把横向排版（156×42）平滑旋转并按当前胶囊包围盒适配：
+        # 左右贴边时旋转 90°，挤压/回弹时内容随身体一起拉伸。
+        angle = 90.0 * clamp(self._orient.x, 0.0, 1.0)
+        rad = math.radians(angle)
+        bbox_w = abs(PILL_W * math.cos(rad)) + abs(PILL_H * math.sin(rad))
+        bbox_h = abs(PILL_W * math.sin(rad)) + abs(PILL_H * math.cos(rad))
+        sx = body.width() / max(1.0, bbox_w)
+        sy = body.height() / max(1.0, bbox_h)
+        cx, cy = body.center().x(), body.center().y()
+        p.translate(cx, cy)
+        p.rotate(angle)
+        p.scale(max(0.02, sx), max(0.02, sy))
+        p.translate(-cx, -cy)
         cy = rect.center().y()
         x = rect.left() + 13.0
         p.setFont(icon_font(17))
@@ -924,6 +1125,8 @@ class DesktopCard(QtWidgets.QWidget):
         if not self._timer.isActive():
             self._last = time.perf_counter()
             self._timer.start()
+        elif self._timer.interval() != Motion.FRAME_MS:
+            self._timer.setInterval(Motion.FRAME_MS)
 
     def _tick(self):
         now = time.perf_counter()
@@ -932,6 +1135,13 @@ class DesktopCard(QtWidgets.QWidget):
         self._progress.step(dt)
         if self._snapping:
             self._step_snap(dt)
+        self._neck_s.step(dt)
+        for d in self._drips:
+            d["r"].step(dt)
+        self._drips = [
+            d for d in self._drips
+            if not (d["r"].rest or (d["r"].x < 0.3 and d["r"].v < 0.0))
+        ]
         self._update_shape()
         ready = self.expanded and not self._content.isVisible() and (
             self._progress.x >= 1.0
@@ -942,7 +1152,22 @@ class DesktopCard(QtWidgets.QWidget):
             self._content.show()
             self._content.raise_()
         self.update()
-        if self._progress.rest and not self._snapping:
+        active = (
+            self._snapping
+            or self._window_dragging
+            or not self._progress.rest
+            or not self._neck_s.rest
+            or bool(self._drips)
+            or not self._orient.rest
+        )
+        if active:
+            if self._timer.interval() != Motion.FRAME_MS:
+                self._timer.setInterval(Motion.FRAME_MS)
+        elif not reduced_motion() and self._liquid_edge and not self.expanded:
+            # 常态下保留低频时钟，让贴边内凹圆角有极轻的"呼吸"；不再为静止卡片跑 60fps。
+            if self._timer.interval() != 33:
+                self._timer.setInterval(33)
+        else:
             self._timer.stop()
 
     # ------------------------------------------------------------------ 吸附回弹
@@ -964,11 +1189,27 @@ class DesktopCard(QtWidgets.QWidget):
         self._snap_final_anchor = QtCore.QPointF(final_anchor)
         self._snap_start_origin = QtCore.QPoint(self.pos())
         self._snap_squash = 0.0
-        self._snap_content_transform = None
-        self._snap_gap = Spring(self._snap_D_normal, *Motion.CARD_SNAP_GAP_SPRING, eps=0.6)
-        self._snap_along = Spring(along, *Motion.CARD_SNAP_ALONG_SPRING, eps=0.6)
-        self._snap_gap.to(0.0, *Motion.CARD_SNAP_GAP_SPRING)
-        self._snap_along.to(0.0, *Motion.CARD_SNAP_ALONG_SPRING)
+        self._snap_expanded = bool(self.expanded)
+        self._orient.to(self._orient_for_edge(edge), *Motion.CARD_ORIENT_SPRING)
+        if self._liquid_edge and self._liquid_edge != edge:
+            self._break_liquid()
+        if self._snap_expanded:
+            self._snap_gap = Spring(self._snap_D_normal, *Motion.CARD_SNAP_GAP_SPRING, eps=0.6)
+            self._snap_along = Spring(along, *Motion.CARD_SNAP_ALONG_SPRING, eps=0.6)
+            self._snap_gap.to(0.0, *Motion.CARD_SNAP_GAP_SPRING)
+            self._snap_along.to(0.0, *Motion.CARD_SNAP_ALONG_SPRING)
+        else:
+            # 收起态不走固定端点位移：每一帧都按当前的竖向/横向尺寸把贴边一侧
+            # 钉在屏幕边上，旋转过程中的中心和挤压缩放都能保持真正贴边。
+            body = self._pill_global
+            g0 = self._body_gap(edge, body)
+            horiz = edge in ("top", "bottom")
+            along0 = body.center().x() if horiz else body.center().y()
+            along_target = final_anchor.x() if horiz else final_anchor.y()
+            self._snap_gap = Spring(g0, *Motion.CARD_SNAP_GAP_SPRING, eps=0.6)
+            self._snap_along = Spring(along0, *Motion.CARD_SNAP_ALONG_SPRING, eps=0.6)
+            self._snap_gap.to(0.0, *Motion.CARD_SNAP_GAP_SPRING)
+            self._snap_along.to(along_target, *Motion.CARD_SNAP_ALONG_SPRING)
         self._snapping = True
         self.locks.add("snap")
         self._hover_suppressed = True
@@ -978,48 +1219,75 @@ class DesktopCard(QtWidgets.QWidget):
         if self._snap_gap is None or self._snap_along is None:
             self._finish_snap_now()
             return
+        self._orient.step(dt)
         self._snap_gap.step(dt)
         self._snap_along.step(dt)
         gap = self._snap_gap.x
         along = self._snap_along.x
-        if self._snap_D_normal > 0 and gap < 0:
-            gap_disp = 0.0
-            self._snap_squash = min(22.0, -gap)
+        if self._snap_expanded:
+            if self._snap_D_normal > 0 and gap < 0:
+                gap_disp = 0.0
+            else:
+                gap_disp = gap
+            shift_x = (
+                self._snap_D_vec.x()
+                - self._snap_normal.x() * gap_disp
+                - self._snap_tangent.x() * along
+            )
+            shift_y = (
+                self._snap_D_vec.y()
+                - self._snap_normal.y() * gap_disp
+                - self._snap_tangent.y() * along
+            )
+            origin = self._snap_start_origin + QtCore.QPoint(round(shift_x), round(shift_y))
         else:
-            gap_disp = gap
-            self._snap_squash = 0.0
-        shift_x = (
-            self._snap_D_vec.x()
-            - self._snap_normal.x() * gap_disp
-            - self._snap_tangent.x() * along
-        )
-        shift_y = (
-            self._snap_D_vec.y()
-            - self._snap_normal.y() * gap_disp
-            - self._snap_tangent.y() * along
-        )
-        origin = self._snap_start_origin + QtCore.QPoint(round(shift_x), round(shift_y))
+            if gap < 0:
+                gap_disp = 0.0
+                self._snap_squash = min(22.0, -gap)
+            else:
+                gap_disp = gap
+                self._snap_squash = 0.0
+            pw, ph = self._pill_dims()
+            line = self._edge_line(self._snap_edge)
+            edge = self._snap_edge
+            if edge == "left":
+                center = QtCore.QPointF(line + gap_disp + pw / 2.0, along)
+            elif edge == "right":
+                center = QtCore.QPointF(line - gap_disp - pw / 2.0, along)
+            elif edge == "top":
+                center = QtCore.QPointF(along, line + gap_disp + ph / 2.0)
+            else:
+                center = QtCore.QPointF(along, line - gap_disp - ph / 2.0)
+            local_c = self._pill_local.center()
+            origin = QtCore.QPoint(
+                round(center.x() - local_c.x()),
+                round(center.y() - local_c.y()),
+            )
         if origin != self.pos():
             self.move(origin)
         self._sync_global_rects()
         self._request_backdrop()
-        if self._snap_gap.rest and self._snap_along.rest:
+        if self._snap_gap.rest and self._snap_along.rest and self._orient.rest:
             self._finish_snap_now()
 
     def _finish_snap_now(self):
         if not self._snapping:
             return
         self._snapping = False
+        self._snap_expanded = False
         self._snap_squash = 0.0
-        self._snap_content_transform = None
         self.locks.discard("snap")
         self._anchor = QtCore.QPointF(self._snap_final_anchor)
         self.edge = self._snap_edge
         self.pos_frac = self._snap_pos
+        self._orient.snap(self._orient_for_edge(self.edge))
+        self._liquid_edge = self.edge
+        self._neck_s.snap(1.0)
         self._hover_suppressed = True
         self._relayout()
         self.setCursor(Qt.CursorShape.ArrowCursor if self.expanded else Qt.CursorShape.OpenHandCursor)
         self.update()
+        self._kick()
 
     @staticmethod
     def _left_button_down() -> bool:
@@ -1118,6 +1386,8 @@ class DesktopCard(QtWidgets.QWidget):
         self._win_origin = self.mapToGlobal(QtCore.QPoint(0, 0))
         grect = QtCore.QRect(self._win_origin, self.size()).adjusted(-120, -120, 120, 120)
         need = self.path.boundingRect().translated(QtCore.QPointF(self._win_origin)).toAlignedRect()
+        if self._scr is not None:
+            need = need.intersected(self._scr.geometry())
         if self._window_dragging or self._snapping or not self._progress.rest:
             interval = 1.0 / 30.0
         elif self.expanded:
@@ -1196,6 +1466,8 @@ class DesktopCard(QtWidgets.QWidget):
         self._hover_since = self._out_since = None
         self._progress.snap(0.0)
         self._content.hide()
+        self._orient.snap(self._orient_for_edge(self.edge))
+        self._reset_liquid_docked(clear_drips=True)
         self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
         self._relayout()
         self._update_shape()
@@ -1258,10 +1530,12 @@ class DesktopCard(QtWidgets.QWidget):
             QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.ClosedHandCursor)
             self._cursor_overridden = True
         self._hover_since = self._out_since = None
+        self._kick()
 
     def _sync_global_rects(self):
         self._win_origin = QtCore.QPoint(self.pos())
         origin = QtCore.QPointF(self._win_origin)
+        self._pill_local = self._pill_rect_local()
         self._pill_global = self._pill_local.translated(origin)
         self._target_global = self._card_local.translated(origin)
         self._anchor = self._pill_global.center()
@@ -1284,14 +1558,22 @@ class DesktopCard(QtWidgets.QWidget):
         if screen is not None and screen is not self._scr:
             self._set_screen(screen)
         self._request_backdrop()
+        self._kick()
 
     def _finish_window_drag(self):
         expanded = self.expanded
         screen = QtGui.QGuiApplication.screenAt(self._last_drag_pos)
         if screen is not None:
             self._set_screen(screen)
-        candidate = self._target_global.center() if expanded else self._anchor
-        final_anchor, edge, pos = self._snap_anchor_to_edge(candidate, self._scr)
+        if expanded:
+            candidate = self._target_global.center()
+            _, probe_w, probe_h = self._card_rect_for_anchor(candidate, self._scr, None)
+            final_anchor, edge, pos = self._snap_anchor_to_edge(
+                candidate, self._scr, probe_size=(probe_w, probe_h)
+            )
+        else:
+            candidate = self._anchor
+            final_anchor, edge, pos = self._snap_anchor_to_edge(candidate, self._scr)
         self.edge = edge
         self.pos_frac = pos
         self._window_dragging = False
@@ -1299,7 +1581,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._hover_suppressed = True
         self.setCursor(Qt.CursorShape.ArrowCursor if expanded else Qt.CursorShape.OpenHandCursor)
         if expanded:
-            final_target, final_w, final_h = self._card_rect_for_anchor(final_anchor, self._scr)
+            final_target, final_w, final_h = self._card_rect_for_anchor(final_anchor, self._scr, edge)
             size_changed = (
                 abs(final_w - self._card_w) > 0.5 or abs(final_h - self._card_h) > 0.5
             )
@@ -1307,12 +1589,15 @@ class DesktopCard(QtWidgets.QWidget):
             final_ref = final_target.center()
         else:
             size_changed = False
-            current_ref = self._anchor
+            current_ref = QtCore.QPointF(self._anchor)
             final_ref = final_anchor
         delta = final_ref - current_ref
         if reduced_motion() or size_changed or (abs(delta.x()) + abs(delta.y())) < 0.75:
-            self._anchor = final_anchor
+            self._anchor = QtCore.QPointF(final_anchor)
+            self._orient.snap(self._orient_for_edge(edge))
+            self._reset_liquid_docked()
             self._relayout()
+            self._kick()
             return
         self._start_snap(delta, edge, final_anchor, pos)
 
@@ -1338,8 +1623,8 @@ class DesktopCard(QtWidgets.QWidget):
         self.locks.discard("window")
         if self._snapping:
             self._snapping = False
+            self._snap_expanded = False
             self._snap_squash = 0.0
-            self._snap_content_transform = None
             self.locks.discard("snap")
         if self._cursor_overridden:
             try:
@@ -1382,6 +1667,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._hover_since = self._out_since = None
         self._progress.snap(0.0)
         self._content.hide()
+        self._reset_liquid_docked(clear_drips=True)
         self._relayout()
         if not self.enabled() or self._fs_hidden:
             self.hide()

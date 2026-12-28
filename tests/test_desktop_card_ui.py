@@ -152,7 +152,7 @@ class DesktopCardUiTests(unittest.TestCase):
         avail = card._scr.availableGeometry()
         self.assertEqual(card.edge, "right")
         self.assertEqual(cfg.get("desktop_card.edge"), "right")
-        self.assertAlmostEqual(card._anchor.x(), avail.right() + 1 - PILL_W / 2, delta=1.0)
+        self.assertAlmostEqual(card._anchor.x(), avail.right() + 1 - PILL_H / 2, delta=1.0)
         self.assertAlmostEqual(card._anchor.y(), start_anchor.y() - 40, delta=1.0)
 
         far = card._target_global.center().toPoint() + QtCore.QPoint(-2000, -2000)
@@ -174,7 +174,7 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertTrue(card._hover_suppressed)
         self.assertEqual(card.edge, "left")
         self.assertEqual(cfg.get("desktop_card.edge"), "left")
-        self.assertAlmostEqual(card._anchor.x(), avail.left() + PILL_W / 2, delta=1.0)
+        self.assertAlmostEqual(card._anchor.x(), avail.left() + PILL_H / 2, delta=1.0)
         self.assertAlmostEqual(card._anchor.y(), end.y(), delta=1.0)
 
         cursor[0] = card._pill_global.center().toPoint()
@@ -199,10 +199,10 @@ class DesktopCardUiTests(unittest.TestCase):
         cx = avail.left() + avail.width() / 2.0
         cy = avail.top() + avail.height() / 2.0
         cases = [
-            (QtCore.QPointF(avail.left() + PILL_W / 2 + 20, cy), "left", "x", avail.left() + PILL_W / 2),
-            (QtCore.QPointF(avail.right() + 1 - PILL_W / 2 - 20, cy), "right", "x", avail.right() + 1 - PILL_W / 2),
-            (QtCore.QPointF(cx, avail.top() + PILL_H / 2 + 20), "top", "y", avail.top() + PILL_H / 2),
-            (QtCore.QPointF(cx, avail.bottom() + 1 - PILL_H / 2 - 20), "bottom", "y", avail.bottom() + 1 - PILL_H / 2),
+            (QtCore.QPointF(avail.left() + PILL_H / 2 + 20, cy), "left", "x", avail.left() + PILL_H / 2),
+            (QtCore.QPointF(avail.right() + 1 - PILL_H / 2 - 20, cy), "right", "x", avail.right() + 1 - PILL_H / 2),
+            (QtCore.QPointF(cx, avail.top() + PILL_W / 2 + 20), "top", "y", avail.top() + PILL_H / 2),
+            (QtCore.QPointF(cx, avail.bottom() + 1 - PILL_W / 2 - 20), "bottom", "y", avail.bottom() + 1 - PILL_H / 2),
         ]
         for point, expected_edge, axis, expected in cases:
             snapped, edge, pos = card._snap_anchor_to_edge(point)
@@ -210,6 +210,121 @@ class DesktopCardUiTests(unittest.TestCase):
             self.assertAlmostEqual(getattr(snapped, axis)(), expected, delta=1.0)
             self.assertGreaterEqual(pos, 0.0)
             self.assertLessEqual(pos, 1.0)
+
+    def test_side_edges_use_vertical_pill_and_top_stays_horizontal(self):
+        file = self.new_file("竖向小岛.txt")
+        card, _, _ = self.make_card([file], show=False)
+        avail = card._scr.availableGeometry()
+        self.assertEqual(card.edge, "right")
+        self.assertAlmostEqual(card._orient.x, 1.0, places=3)
+        self.assertAlmostEqual(card._pill_global.width(), PILL_H, delta=0.5)
+        self.assertAlmostEqual(card._pill_global.height(), PILL_W, delta=0.5)
+        self.assertAlmostEqual(card._anchor.x(), avail.right() + 1 - PILL_H / 2, delta=0.5)
+
+        cfg.data["desktop_card"]["edge"] = "top"
+        card.reload_config()
+        self.assertEqual(card.edge, "top")
+        self.assertAlmostEqual(card._orient.x, 0.0, places=3)
+        self.assertAlmostEqual(card._pill_global.width(), PILL_W, delta=0.5)
+        self.assertAlmostEqual(card._pill_global.height(), PILL_H, delta=0.5)
+        self.assertAlmostEqual(card._anchor.y(), avail.top() + PILL_H / 2, delta=0.5)
+
+        cfg.data["desktop_card"]["edge"] = "left"
+        card.reload_config()
+        self.assertEqual(card.edge, "left")
+        self.assertAlmostEqual(card._orient.x, 1.0, places=3)
+        self.assertAlmostEqual(card._pill_global.width(), PILL_H, delta=0.5)
+        self.assertAlmostEqual(card._pill_global.height(), PILL_W, delta=0.5)
+        self.assertAlmostEqual(card._anchor.x(), avail.left() + PILL_H / 2, delta=0.5)
+
+    def test_snap_to_top_rotates_vertical_pill_back_to_horizontal(self):
+        file = self.new_file("旋转吸附.txt")
+        card, _, cursor = self.make_card([file], show=True)
+        card._poll.stop()
+        avail = card._scr.availableGeometry()
+        press = card._pill_global.center().toPoint()
+        end = QtCore.QPoint(
+            avail.left() + int(avail.width() * 0.65),
+            avail.top() + 80,
+        )
+        with mock.patch.dict(os.environ, {"TIDISLE_REDUCED_MOTION": "0"}):
+            cursor[0] = press
+            card._drag_press(press)
+            card._drag_move(end)
+            cursor[0] = end
+            QTest.qWait(20)
+            card._drag_release()
+            self.assertTrue(card._snapping)
+            saw_rotation = False
+            for _ in range(260):
+                QTest.qWait(5)
+                if 0.05 < card._orient.x < 0.95:
+                    saw_rotation = True
+                if not card._snapping:
+                    break
+            self.assertFalse(card._snapping)
+            self.assertTrue(saw_rotation)
+            self.assertEqual(card.edge, "top")
+            self.assertAlmostEqual(card._orient.x, 0.0, places=2)
+            self.assertAlmostEqual(card._pill_global.width(), PILL_W, delta=1.0)
+            self.assertAlmostEqual(card._pill_global.height(), PILL_H, delta=1.0)
+            self.assertAlmostEqual(card._anchor.y(), avail.top() + PILL_H / 2, delta=1.0)
+            self.assertEqual(card._liquid_edge, "top")
+            body = card._shape_rect.translated(QtCore.QPointF(card._win_origin))
+            self.assertAlmostEqual(card._body_gap("top", body), 0.0, delta=1.5)
+
+    def test_docked_liquid_has_surface_tension_and_breaks_into_drip(self):
+        file = self.new_file("液态吸附.txt")
+        card, _, cursor = self.make_card([file], show=True)
+        card._poll.stop()
+        avail = card._scr.availableGeometry()
+        center = card._pill_global.center()
+        line = avail.right() + 1
+        edge_global = QtCore.QPointF(line - 0.5, center.y() + PILL_W / 2.0 + 6.0)
+        self.assertEqual(card._liquid_edge, "right")
+        self.assertTrue(card.path.contains(edge_global - QtCore.QPointF(card._win_origin)))
+        self.assertGreaterEqual(
+            card.path.boundingRect().translated(QtCore.QPointF(card._win_origin)).right(),
+            line - 0.5,
+        )
+
+        press = center.toPoint()
+        with mock.patch.dict(os.environ, {"TIDISLE_REDUCED_MOTION": "0"}):
+            cursor[0] = press
+            card._drag_press(press)
+            cursor[0] = press + QtCore.QPoint(-36, 0)
+            card._drag_move(cursor[0])
+            for _ in range(8):
+                QTest.qWait(8)
+            self.assertTrue(card._window_dragging)
+            self.assertEqual(card._liquid_edge, "right")
+            self.assertEqual(card._drips, [])
+
+            cursor[0] = press + QtCore.QPoint(-94, 0)
+            card._drag_move(cursor[0])
+            for _ in range(20):
+                QTest.qWait(8)
+                if card._liquid_edge is None and card._drips:
+                    break
+            self.assertIsNone(card._liquid_edge)
+            self.assertTrue(card._drips)
+            self.assertFalse(card._neck_s.target)
+            card._drag_release()
+            card._finish_snap_now()
+
+    def test_expanded_card_docks_flush_with_screen_edge(self):
+        file = self.new_file("贴边展开.txt")
+        card, _, cursor = self.make_card([file], show=True)
+        self.hover_in(card, cursor)
+        self.assertTrue(card.expanded)
+        avail = card._scr.availableGeometry()
+        self.assertEqual(card._liquid_edge, "right")
+        self.assertAlmostEqual(card._target_global.right(), avail.right() + 1, delta=0.5)
+        self.assertGreaterEqual(
+            card.path.boundingRect().translated(QtCore.QPointF(card._win_origin)).right(),
+            avail.right() + 0.5,
+        )
+        self.assertTrue(card._content.isVisible())
 
     def test_drag_snaps_with_spring_and_squash(self):
         file = self.new_file("弹簧吸附.txt")
@@ -236,7 +351,10 @@ class DesktopCardUiTests(unittest.TestCase):
             self.assertTrue(saw_squash)
             self.assertEqual(card.edge, "left")
             self.assertEqual(cfg.get("desktop_card.edge"), "left")
-            self.assertAlmostEqual(card._anchor.x(), avail.left() + PILL_W / 2, delta=1.0)
+            self.assertAlmostEqual(card._anchor.x(), avail.left() + PILL_H / 2, delta=1.0)
+            self.assertAlmostEqual(card._orient.x, 1.0, places=2)
+            self.assertAlmostEqual(card._pill_global.width(), PILL_H, delta=1.0)
+            self.assertAlmostEqual(card._pill_global.height(), PILL_W, delta=1.0)
             self.assertFalse(card.expanded)
 
     def test_drop_adds_references_without_moving_originals(self):
@@ -334,7 +452,7 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertEqual(cfg.get("desktop_card.edge"), "right")
         self.assertAlmostEqual(cfg.get("desktop_card.pos"), 0.5, places=3)
         avail = card._scr.availableGeometry()
-        self.assertAlmostEqual(card._pill_global.center().x(), avail.right() + 1 - PILL_W / 2, delta=1.0)
+        self.assertAlmostEqual(card._pill_global.center().x(), avail.right() + 1 - PILL_H / 2, delta=1.0)
         self.assertAlmostEqual(card._pill_global.center().y(), avail.top() + avail.height() / 2, delta=1.0)
 
         extra = self.new_file("追加.png")
