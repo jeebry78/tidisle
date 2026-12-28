@@ -389,6 +389,8 @@ class DesktopCard(QtWidgets.QWidget):
         self.store = store if store is not None else CardStore()
         self._cursor = cursor_fn or (lambda: QtGui.QCursor.pos())
         self._scr = self._pick_initial_screen(screen)
+        self.edge = "right"
+        self.pos_frac = 0.5
         self._anchor = self._load_anchor()
         self.expanded = False
         self._fs_hidden = False
@@ -473,33 +475,66 @@ class DesktopCard(QtWidgets.QWidget):
         y = avail.top() + avail.height() / 2.0 if lo_y > hi_y else clamp(point.y(), lo_y, hi_y)
         return QtCore.QPointF(x, y)
 
-    def _load_anchor(self) -> QtCore.QPointF:
-        scr = self._scr
+    def _anchor_from_edge(self, edge: str, pos: float, scr=None) -> QtCore.QPointF:
+        scr = scr or self._scr
         if scr is None:
             return QtCore.QPointF()
         avail = scr.availableGeometry()
-        try:
-            fx = float(cfg.get("desktop_card.pos_x", 0.94))
-        except (TypeError, ValueError):
-            fx = 0.94
-        try:
-            fy = float(cfg.get("desktop_card.pos_y", 0.5))
-        except (TypeError, ValueError):
-            fy = 0.5
-        point = QtCore.QPointF(
-            avail.left() + clamp(fx, 0.0, 1.0) * avail.width(),
-            avail.top() + clamp(fy, 0.0, 1.0) * avail.height(),
-        )
-        return self._clamp_anchor(point, scr)
+        frac = clamp(float(pos), 0.0, 1.0)
+        if edge in ("left", "right"):
+            x = avail.left() + PILL_W / 2.0 if edge == "left" else avail.right() + 1 - PILL_W / 2.0
+            y = avail.top() + frac * avail.height()
+        else:
+            y = avail.top() + PILL_H / 2.0 if edge == "top" else avail.bottom() + 1 - PILL_H / 2.0
+            x = avail.left() + frac * avail.width()
+        return self._clamp_anchor(QtCore.QPointF(x, y), scr)
 
-    def _screen_center(self) -> QtCore.QPointF:
-        if self._scr is None:
-            return QtCore.QPointF()
-        avail = self._scr.availableGeometry()
-        return QtCore.QPointF(
-            avail.left() + avail.width() / 2.0,
-            avail.top() + avail.height() / 2.0,
-        )
+    def _snap_anchor_to_edge(self, point: QtCore.QPointF, scr=None):
+        """把浮动中的小岛吸到最近的工作区边缘，返回（坐标, 边, 沿边比例）。"""
+        scr = scr or self._scr
+        if scr is None:
+            return QtCore.QPointF(point), self.edge, self.pos_frac
+        avail = scr.availableGeometry()
+        point = self._clamp_anchor(point, scr)
+        left = point.x() - PILL_W / 2.0
+        right = left + PILL_W
+        top = point.y() - PILL_H / 2.0
+        bottom = top + PILL_H
+        gaps = {
+            "top": top - avail.top(),
+            "bottom": avail.bottom() + 1 - bottom,
+            "left": left - avail.left(),
+            "right": avail.right() + 1 - right,
+        }
+        # 横向胶囊贴在上下边更自然；左右边稍提高代价，但靠得很近时仍会吸附。
+        weights = {"top": 1.0, "bottom": 1.0, "left": 1.35, "right": 1.35}
+        edge = min(gaps, key=lambda key: gaps[key] * weights[key])
+        if edge == "top":
+            snapped = QtCore.QPointF(point.x(), avail.top() + PILL_H / 2.0)
+        elif edge == "bottom":
+            snapped = QtCore.QPointF(point.x(), avail.bottom() + 1 - PILL_H / 2.0)
+        elif edge == "left":
+            snapped = QtCore.QPointF(avail.left() + PILL_W / 2.0, point.y())
+        else:
+            snapped = QtCore.QPointF(avail.right() + 1 - PILL_W / 2.0, point.y())
+        snapped = self._clamp_anchor(snapped, scr)
+        if edge in ("left", "right"):
+            pos = (snapped.y() - avail.top()) / max(1, avail.height())
+        else:
+            pos = (snapped.x() - avail.left()) / max(1, avail.width())
+        return snapped, edge, clamp(pos, 0.0, 1.0)
+
+    def _load_anchor(self) -> QtCore.QPointF:
+        edge = cfg.get("desktop_card.edge", "right")
+        if edge not in ("top", "bottom", "left", "right"):
+            edge = "right"
+        try:
+            pos = float(cfg.get("desktop_card.pos", 0.5))
+        except (TypeError, ValueError):
+            pos = 0.5
+        self.edge = edge
+        self.pos_frac = clamp(pos, 0.0, 1.0)
+        return self._anchor_from_edge(self.edge, self.pos_frac)
 
     def _connect_screen_events(self):
         if self._scr is None:
@@ -533,6 +568,7 @@ class DesktopCard(QtWidgets.QWidget):
 
     def _on_screen_geometry_changed(self, *args):
         if not self._window_dragging:
+            self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
             self._relayout()
 
     def _on_screen_removed(self, screen):
@@ -540,7 +576,7 @@ class DesktopCard(QtWidgets.QWidget):
             return
         self._cancel_window_drag()
         self._set_screen(QtGui.QGuiApplication.primaryScreen())
-        self._anchor = self._screen_center()
+        self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
         self._relayout()
 
     def _relayout(self):
@@ -597,8 +633,10 @@ class DesktopCard(QtWidgets.QWidget):
         if self._scr is None:
             return
         avail = self._scr.availableGeometry()
-        fx = clamp((self._anchor.x() - avail.left()) / max(1, avail.width()), 0.0, 1.0)
-        fy = clamp((self._anchor.y() - avail.top()) / max(1, avail.height()), 0.0, 1.0)
+        if self.edge in ("left", "right"):
+            pos = (self._anchor.y() - avail.top()) / max(1, avail.height())
+        else:
+            pos = (self._anchor.x() - avail.left()) / max(1, avail.width())
         screens = list(QtGui.QGuiApplication.screens())
         try:
             index = screens.index(self._scr)
@@ -606,17 +644,18 @@ class DesktopCard(QtWidgets.QWidget):
             index = 0
         cfg.set("desktop_card.screen_name", self._scr.name(), save=False)
         cfg.set("desktop_card.screen", index, save=False)
-        cfg.set("desktop_card.pos_x", round(fx, 6), save=False)
-        cfg.set("desktop_card.pos_y", round(fy, 6), save=False)
+        cfg.set("desktop_card.edge", self.edge, save=False)
+        cfg.set("desktop_card.pos", round(clamp(pos, 0.0, 1.0), 6), save=False)
         try:
             cfg.save()
         except OSError:
             pass
 
     def reset_position(self):
-        """把卡片放回当前显示器的中央并保存位置。"""
-        if self._scr is not None:
-            self._anchor = self._screen_center()
+        """把卡片吸附到当前显示器右侧中央并保存。"""
+        self.edge = "right"
+        self.pos_frac = 0.5
+        self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
         self._relayout()
         self._save_anchor_config()
         self.update()
@@ -1025,6 +1064,8 @@ class DesktopCard(QtWidgets.QWidget):
         self._hover_since = self._out_since = None
         self._progress.snap(0.0)
         self._content.hide()
+        self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
+        self._relayout()
         self._update_shape()
         self.update()
 
@@ -1117,9 +1158,8 @@ class DesktopCard(QtWidgets.QWidget):
         screen = QtGui.QGuiApplication.screenAt(self._last_drag_pos)
         if screen is not None:
             self._set_screen(screen)
-        if expanded:
-            self._anchor = self._target_global.center()
-        self._anchor = self._clamp_anchor(self._anchor, self._scr)
+        candidate = self._target_global.center() if expanded else self._anchor
+        self._anchor, self.edge, self.pos_frac = self._snap_anchor_to_edge(candidate, self._scr)
         self._window_dragging = False
         self._relayout()
         self._save_anchor_config()
@@ -1307,7 +1347,7 @@ class DesktopCard(QtWidgets.QWidget):
         menu.addAction("添加文件夹…").triggered.connect(lambda _=False: self._pick_folder())
         menu.addSeparator()
         menu.addAction("桌面卡片设置…").triggered.connect(lambda _=False: self.settings_requested.emit())
-        menu.addAction("回到屏幕中央").triggered.connect(lambda _=False: self.reset_position())
+        menu.addAction("回到右侧中央").triggered.connect(lambda _=False: self.reset_position())
         if self.store.items:
             menu.addSeparator()
             menu.addAction(f"清空卡片（{len(self.store.items)} 项）…").triggered.connect(

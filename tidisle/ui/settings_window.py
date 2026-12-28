@@ -958,7 +958,7 @@ class SettingsWindow(QtWidgets.QDialog):
         )
         self.sw_card = Switch(self._card_enabled())
         self.sw_card.toggled.connect(self._on_card_enabled)
-        self.btn_card_reset = PillButton("回到中央", G.REFRESH, parent=self, height=30)
+        self.btn_card_reset = PillButton("回到右侧中央", G.REFRESH, parent=self, height=30)
         self.btn_card_reset.clicked.connect(self._reset_card_position)
 
         self.btn_card_add_files = PillButton("添加文件…", G.ADD, parent=self, height=30)
@@ -976,7 +976,7 @@ class SettingsWindow(QtWidgets.QDialog):
 
         self._add_group(lay, [
             SettingRow(G.FOLDER, "显示桌面卡片", "关闭后桌面上的小岛和卡片都会隐藏", self.sw_card),
-            SettingRow(G.POINTER, "位置", "按住折叠小岛或展开后的标题栏拖动，位置会自动保存", self.btn_card_reset),
+            SettingRow(G.POINTER, "位置", "拖动小岛或标题栏，松手自动吸附到最近的屏幕边缘并保存位置", self.btn_card_reset),
             SettingRow(G.ADD, "卡片项目", f"也可直接拖到小岛或卡片上；最多保存 {MAX_ITEMS} 项", actions),
         ])
 
@@ -1196,8 +1196,8 @@ class SettingsWindow(QtWidgets.QDialog):
         else:
             cfg.set("desktop_card.screen_name", "", save=False)
             cfg.set("desktop_card.screen", 0, save=False)
-            cfg.set("desktop_card.pos_x", 0.5, save=False)
-            cfg.set("desktop_card.pos_y", 0.5, save=False)
+            cfg.set("desktop_card.edge", "right", save=False)
+            cfg.set("desktop_card.pos", 0.5, save=False)
             try:
                 cfg.save()
             except OSError:

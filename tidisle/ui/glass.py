@@ -16,6 +16,10 @@ from PySide6 import QtCore, QtGui
 
 WDA_EXCLUDEFROMCAPTURE = 0x11
 DOWN = 12  # 缩小倍数（越大越糊）
+# 在主线程导入时就解析好图像格式枚举，避免后台截图线程首次访问时触发
+# PySide6 的枚举惰性初始化竞态（表现为偶发一次 QImage 没有 Format）。
+_IMAGE_RGB32 = QtGui.QImage.Format.Format_RGB32
+_IMAGE_ARGB32_PREMULTIPLIED = QtGui.QImage.Format.Format_ARGB32_Premultiplied
 
 _u32 = ctypes.WinDLL("user32")
 _gdi = ctypes.WinDLL("gdi32")
@@ -83,7 +87,7 @@ def grab_tiny(px: int, py: int, pw: int, ph: int, tw: int, th: int) -> QtGui.QIm
             _gdi.SetBrushOrgEx(mdc, 0, 0, None)
             if _gdi.StretchBlt(mdc, 0, 0, tw, th, sdc, px, py, pw, ph, SRCCOPY):   # 不用 CAPTUREBLT：它会让分层窗口闪烁
                 buf = ctypes.string_at(bits.value, tw * th * 4)
-                img = QtGui.QImage(buf, tw, th, tw * 4, QtGui.QImage.Format.Format_RGB32).copy()
+                img = QtGui.QImage(buf, tw, th, tw * 4, _IMAGE_RGB32).copy()
             _gdi.SelectObject(mdc, old)
     finally:
         if hbmp:
@@ -189,7 +193,7 @@ class Backdrop(QtCore.QObject):
                 _u32.SetWindowDisplayAffinity(self.hwnd, 0)
         if img is None:
             return
-        img = img.convertToFormat(QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+        img = img.convertToFormat(_IMAGE_ARGB32_PREMULTIPLIED)
         img = _blur(_blur(img))
         mode = QtCore.Qt.TransformationMode.SmoothTransformation
         sig = bytes(img.scaled(8, 4, QtCore.Qt.AspectRatioMode.IgnoreAspectRatio, mode).constBits())

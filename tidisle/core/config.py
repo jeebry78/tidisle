@@ -41,8 +41,8 @@ DEFAULTS: dict = {
         "enabled": True,            # 桌面上的收纳小岛与卡片
         "screen": 0,                # 显示器序号（兼容/回退）
         "screen_name": "",          # 拖动后记住的显示器名称
-        "pos_x": 0.94,              # 小岛中心在可用区域内的水平比例 0..1
-        "pos_y": 0.5,               # 小岛中心在可用区域内的垂直比例 0..1
+        "edge": "right",            # 吸附边：top / bottom / left / right
+        "pos": 0.5,                 # 沿吸附边的位置 0..1
         "hover_expand_ms": 110,     # 鼠标停在小岛上多久后展开
         "collapse_delay_ms": 260,   # 鼠标离开多久后收起
     },
