@@ -25,6 +25,7 @@ import psutil
 ELOG = os.path.expandvars(r"%LOCALAPPDATA%\NetEase\CloudMusic\cloudmusic.elog")
 PRELOAD_BYTES = 4 * 1024 * 1024     # 启动时只回看日志末尾这么多字节
 MAX_CARRY = 1024 * 1024
+HISTORY_SCAN_BYTES = 32 * 1024 * 1024  # 续播时若歌名不在最近日志中，最多再往前找这么多
 
 # 解码表：密文字节 -> 明文字节
 _TABLE = bytes(((((b >> 4) ^ (((b & 15) + 8) % 16)) % 16) * 16 + (b >> 6) * 4 + ((~(b >> 4)) & 3)) & 0xFF
@@ -84,6 +85,7 @@ class NeteaseLog:
         self._lock = threading.Lock()
         self._offset = -1
         self._carry = b""
+        self._metadata: dict[str, dict] = {}
         self._reset()
 
     def _reset(self):
@@ -93,6 +95,49 @@ class NeteaseLog:
         self.anchor = 0.0           # 播放中：位置 = pos + (now - anchor)
         self.anchored = False
         self.pid = 0
+
+    def _remember(self, track: dict | None):
+        """缓存歌曲信息；重置当前播放状态时不清空，供重启后续播识别。"""
+        if not track or not track.get("title"):
+            return
+        self._metadata.pop(track["id"], None)
+        self._metadata[track["id"]] = dict(track)
+        for key in list(self._metadata)[: max(0, len(self._metadata) - 512)]:
+            del self._metadata[key]
+
+    def _recover_metadata(self, song_id: str) -> dict | None:
+        """续播日志只有 songId 时，从本次预读窗口之前的日志里找回歌曲信息。"""
+        try:
+            size = os.path.getsize(self.path)
+        except OSError:
+            return None
+        end = max(0, size - PRELOAD_BYTES)
+        start = max(0, end - HISTORY_SCAN_BYTES)
+        if start >= end:
+            return None
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(start)
+                buf = f.read(end - start)
+        except OSError:
+            return None
+        if start > 0:
+            i = buf.find(bytes([NEWLINE]))
+            if i < 0:
+                return None
+            buf = buf[i + 1:]
+        text = buf.translate(_TABLE).decode("utf-8", "replace")
+        for line in reversed(text.split("\n")):
+            if '"checkPlayPrivilege"' not in line and '"playOneTrackInPlayingList"' not in line:
+                continue
+            if song_id not in line:
+                continue
+            t = _track(_json(line))
+            if t and t.get("title"):
+                self._remember(t)
+                if t["id"] == song_id:
+                    return self._metadata[song_id]
+        return None
 
     # ---------------- 读取 ----------------
     def poll(self):
@@ -153,6 +198,7 @@ class NeteaseLog:
             return
         if '"checkPlayPrivilege"' in line or '"playOneTrackInPlayingList"' in line:
             t = _track(_json(line))
+            self._remember(t)
             if t and (self.track is None or t["id"] != self.track["id"]):
                 self.track, self.pid = t, pid
                 self.playing = '"playOneTrackInPlayingList"' in line
@@ -173,10 +219,20 @@ class NeteaseLog:
         if '"native' in line and "load" in line and "完成" in line:
             d = _json(line) or {}
             sid = str(d.get("songId") or "")
-            if self.track and sid == self.track["id"] and self.playing and not self.anchored:
-                self.pos, self.anchor = 0.0, at          # 缓冲结束、真正出声：校正进度
-            elif sid and (self.track is None or sid != self.track["id"]):
-                self.track = {"id": sid, "title": "", "artist": "", "album": "", "duration": 0.0, "cover": ""}
+            if not sid:
+                return
+            if self.track and sid == self.track["id"]:
+                if self.pid != pid:
+                    # 重启后的新进程续播同一首歌：沿用歌曲信息，刷新进程。
+                    self.pid, self.playing = pid, True
+                    self.pos, self.anchor, self.anchored = 0.0, at, False
+                elif self.playing and not self.anchored:
+                    self.pos, self.anchor = 0.0, at      # 缓冲结束、真正出声：校正进度
+            else:
+                meta = self._metadata.get(sid) or self._recover_metadata(sid)
+                self.track = dict(meta) if meta else {
+                    "id": sid, "title": "", "artist": "", "album": "", "duration": 0.0, "cover": "",
+                }
                 self.playing, self.pos, self.anchor, self.anchored, self.pid = True, 0.0, at, False, pid
 
     # ---------------- 输出 ----------------
