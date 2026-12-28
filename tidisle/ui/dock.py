@@ -16,7 +16,7 @@ from typing import Callable
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.config import cfg, expand
-from ..services import launcher
+from ..services import launcher, recycle_bin
 from ..services.desktop_icons import point_on_desktop
 from .anim import Spring, clamp
 from .glass import Backdrop
@@ -495,16 +495,20 @@ class Dock(QtWidgets.QWidget):
     def _hover_index_at(self, global_pos: QtCore.QPoint) -> int:
         if not self._entries or self._slot_px <= 0:
             return -1
-        lp = QtCore.QPointF(global_pos) - QtCore.QPointF(self._win_origin)
-        body = self._visible_body()
-        if lp.y() < body.top() - DOCK_TOP_PAD or lp.y() > body.bottom() + 6.0:
+        gp = QtCore.QPointF(global_pos)
+        # 只把鼠标真正落在图标矩形内的图标算作悬停：上方名称提示、槽位间空隙和
+        # Dock 背景都不算。放大后图标会互相覆盖，此时优先保持当前图标。
+        hits = [i for i in range(len(self._entries)) if self._icon_rect_global(i).contains(gp)]
+        if not hits:
             return -1
-        left = body.left() + DOCK_PAD_X * self._layout_scale
-        rel = lp.x() - left
-        if rel < -2.0 or rel > self._slot_px * len(self._entries) + 2.0:
-            return -1
-        index = int(clamp(rel / self._slot_px, 0, len(self._entries) - 0.0001))
-        return index if 0 <= index < len(self._entries) else -1
+        if self._hover_i in hits:
+            return self._hover_i
+
+        def dist2(i: int) -> float:
+            center = self._icon_center_global(i)
+            return (center.x() - gp.x()) ** 2 + (center.y() - gp.y()) ** 2
+
+        return min(hits, key=dist2)
 
     def _icon_center_global(self, index: int) -> QtCore.QPointF:
         body = self._visible_body()
@@ -515,6 +519,19 @@ class Dock(QtWidgets.QWidget):
             scale = clamp(self._mag[index].x, 0.75, 1.7)
             cy -= max(0.0, scale - 1.0) * 18.0
         return QtCore.QPointF(self._win_origin.x() + cx, self._win_origin.y() + cy)
+
+    def _icon_rect_global(self, index: int) -> QtCore.QRectF:
+        center = self._icon_center_global(index)
+        scale = 1.0
+        if 0 <= index < len(self._mag):
+            scale = clamp(self._mag[index].x, 0.75, 1.7)
+        size = self._icon_px * scale
+        return QtCore.QRectF(
+            center.x() - size / 2.0,
+            center.y() - size / 2.0,
+            size,
+            size,
+        )
 
     def _set_hover(self, index: int):
         if index == self._hover_i:
@@ -737,6 +754,15 @@ class Dock(QtWidgets.QWidget):
         from .pages.system import styled_menu
 
         menu = styled_menu(self)
+        index = self._hover_index_at(e.globalPos())
+        if self._is_recycle_index(index):
+            menu.addAction("打开回收站").triggered.connect(
+                lambda _=False, i=index: self._activate(i)
+            )
+            menu.addAction("清空回收站…").triggered.connect(
+                lambda _=False: QtCore.QTimer.singleShot(0, self._empty_recycle_bin)
+            )
+            menu.addSeparator()
         menu.addAction("Dock 设置…").triggered.connect(
             lambda _=False: self.settings_requested.emit()
         )
@@ -753,6 +779,34 @@ class Dock(QtWidgets.QWidget):
         menu.popup(e.globalPos())
         e.accept()
 
+    def _is_recycle_index(self, index: int) -> bool:
+        if not (0 <= index < len(self._entries)):
+            return False
+        entry = self._entries[index]
+        path = str(entry.path or "").strip().lower()
+        return path == "shell:recyclebinfolder" or str(entry.item.get("icon", "")) == "builtin:recycle_bin"
+
+    def _empty_recycle_bin(self, *, confirm: bool = True):
+        if confirm:
+            # Dock 是无焦点工具窗口，确认框单独作为置顶对话框，避免继承无焦点属性。
+            box = QtWidgets.QMessageBox()
+            box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            box.setWindowTitle("清空回收站")
+            box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
+            box.setText("确定要永久清空回收站吗？")
+            box.setInformativeText("清空后无法恢复。")
+            clear = box.addButton("清空", QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
+            cancel = box.addButton("取消", QtWidgets.QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(cancel)
+            box.exec()
+            if box.clickedButton() is not clear:
+                return
+        ok, error = recycle_bin.empty_recycle_bin(int(self.winId()), confirm=False)
+        if ok:
+            self.notice.emit("回收站已清空")
+        else:
+            self.notice.emit(f"未能清空回收站：{error}")
+
     def _menu_closed(self):
         self._menu_open = False
         self._hide_since = None
@@ -761,7 +815,7 @@ class Dock(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ 拖放固定应用
     @staticmethod
-    def _drag_paths(mime) -> list[str]:
+    def _local_drop_paths(mime) -> list[str]:
         if mime is None or not mime.hasUrls():
             return []
         paths: list[str] = []
@@ -769,25 +823,65 @@ class Dock(QtWidgets.QWidget):
             if not url.isLocalFile():
                 continue
             local = url.toLocalFile()
-            if local and launcher.is_pinnable_app(local):
+            if local:
                 paths.append(local)
         return paths
 
-    def _accept_drag(self, e) -> bool:
-        if not self._drag_paths(e.mimeData()):
-            e.ignore()
+    @classmethod
+    def _drag_paths(cls, mime) -> list[str]:
+        return [path for path in cls._local_drop_paths(mime) if launcher.is_pinnable_app(path)]
+
+    def _drop_recycle_at(self, e) -> bool:
+        try:
+            gp = self.mapToGlobal(e.position().toPoint())
+            return self._is_recycle_index(self._hover_index_at(gp))
+        except Exception:  # noqa: BLE001
             return False
-        # Dock 只是固定启动项，绝不接受“移动”，否则 Explorer 可能删掉桌面源文件。
-        if not (e.possibleActions() & Qt.DropAction.CopyAction):
-            e.ignore()
-            return False
-        e.setDropAction(Qt.DropAction.CopyAction)
-        e.accept()
+
+    def _reveal_for_drag(self):
         if self.auto_hide() and self._reveal.target < 0.5:
             self._reveal.to(1.0, *Motion.DOCK_REVEAL_SPRING)
             self._running_at = 0.0
             self._request_backdrop(urgent=True)
             self._kick()
+
+    def _accept_drag(self, e) -> bool:
+        paths = self._local_drop_paths(e.mimeData())
+        if not paths:
+            e.ignore()
+            return False
+        if self._drop_recycle_at(e):
+            actions = e.possibleActions()
+            if actions & Qt.DropAction.MoveAction:
+                e.setDropAction(Qt.DropAction.MoveAction)
+            elif actions & Qt.DropAction.CopyAction:
+                e.setDropAction(Qt.DropAction.CopyAction)
+            else:
+                e.ignore()
+                return False
+            e.accept()
+            self._reveal_for_drag()
+            return True
+        apps = [path for path in paths if launcher.is_pinnable_app(path)]
+        if not apps:
+            # 自动隐藏时先接受拖入以触发 Dock 滑出；滑出后真正落在回收站图标上
+            # 才会执行回收，其他位置松手仍然忽略。
+            if self.auto_hide() and self._reveal.target < 0.5 and (
+                e.possibleActions() & Qt.DropAction.CopyAction
+            ):
+                e.setDropAction(Qt.DropAction.CopyAction)
+                e.accept()
+                self._reveal_for_drag()
+                return True
+            e.ignore()
+            return False
+        # 非回收站区域：Dock 只固定启动项，绝不接受“移动”，否则 Explorer 可能删掉桌面源文件。
+        if not (e.possibleActions() & Qt.DropAction.CopyAction):
+            e.ignore()
+            return False
+        e.setDropAction(Qt.DropAction.CopyAction)
+        e.accept()
+        self._reveal_for_drag()
         return True
 
     def dragEnterEvent(self, e):
@@ -801,7 +895,29 @@ class Dock(QtWidgets.QWidget):
         self._poll_cursor()
 
     def dropEvent(self, e):
-        paths = self._drag_paths(e.mimeData())
+        paths = self._local_drop_paths(e.mimeData())
+        if not paths:
+            e.ignore()
+            return
+        if self._drop_recycle_at(e):
+            actions = e.possibleActions()
+            if actions & Qt.DropAction.MoveAction:
+                e.setDropAction(Qt.DropAction.MoveAction)
+            elif actions & Qt.DropAction.CopyAction:
+                e.setDropAction(Qt.DropAction.CopyAction)
+            else:
+                e.ignore()
+                return
+            e.accept()
+            self._reveal.to(1.0, *Motion.DOCK_REVEAL_SPRING)
+            count, error = recycle_bin.recycle_paths(paths)
+            if error:
+                self.notice.emit(f"未能移到回收站：{error}")
+            else:
+                self.notice.emit(f"已移到回收站：{count} 项")
+            self._kick()
+            return
+        paths = [path for path in paths if launcher.is_pinnable_app(path)]
         if not paths:
             e.ignore()
             return

@@ -203,7 +203,7 @@ _QUNS_FULLSCREEN_STATES = {QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE,
 
 GWL_STYLE, GWL_EXSTYLE = -16, -20
 WS_VISIBLE = 0x10000000
-WS_MAXIMIZE, WS_CAPTION = 0x01000000, 0x00C00000
+WS_MAXIMIZE, WS_CAPTION, WS_THICKFRAME = 0x01000000, 0x00C00000, 0x00040000
 WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE = 0x80, 0x40000, 0x08000000
 GW_OWNER = 4
 DWMWA_CLOAKED = 14
@@ -367,6 +367,7 @@ class WindowService(QtCore.QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._own_pid = os.getpid()
+        self._last_external_fg = 0
         self._icons: dict[int, QtGui.QImage | None] = {}
         self._exe_icons: dict[str, QtGui.QImage | None] = {}
         self._exe_cache: dict[int, str] = {}
@@ -669,14 +670,40 @@ class WindowService(QtCore.QObject):
                 return 0
             if _class(fg) in _SHELL_CLASSES:
                 return 0
+            self._last_external_fg = fg
             return fg
         except Exception:  # noqa: BLE001
             return 0
+
+    def _foreground_is_own(self, own_hwnd=None) -> bool:
+        try:
+            fg = _u32.GetForegroundWindow()
+            if not fg or fg == _u32.GetShellWindow():
+                return False
+            if _class(fg) in _SHELL_CLASSES:
+                return False
+            if own_hwnd and int(fg) == int(own_hwnd):
+                return True
+            return _pid(fg) == self._own_pid
+        except Exception:  # noqa: BLE001
+            return False
 
     def foreground_covers_monitor(self, own_hwnd=None) -> bool:
         """前台窗口是否铺满其所在显示器（包括无边框全屏窗口）。"""
         try:
             fg = self._foreground_window(own_hwnd)
+            if not fg and self._foreground_is_own(own_hwnd):
+                # 设置窗口/灵动岛等本程序窗口拿到焦点时，继续参考最近一次外部前台
+                # 窗口（例如其后方的 Steam 全屏），避免卡片和 Dock 重新出现。
+                fg = self._last_external_fg
+                if fg and (
+                    not _u32.IsWindow(fg)
+                    or not _u32.IsWindowVisible(fg)
+                    or _u32.IsIconic(fg)
+                    or _cloaked(fg)
+                ):
+                    fg = 0
+                    self._last_external_fg = 0
             if not fg:
                 return False
             r = W.RECT()
@@ -693,18 +720,24 @@ class WindowService(QtCore.QObject):
             return False
 
     def foreground_is_fullscreen(self, own_hwnd=None) -> bool:
-        """前台是否是真正的全屏应用；仅铺满屏幕的无边框窗口不算。
+        """前台是否是无边框全屏/独占全屏等真正全屏形态。
 
-        Windows 对普通铺满窗口也可能返回 QUNS_BUSY，因此这里只认独占 D3D 全屏、
-        演示模式或全屏 Store 应用；桌面卡片/Dock 的“铺满屏幕”规则用
-        foreground_covers_monitor()，灵动岛则用本方法在真正全屏时才隐藏。
+        游戏常处于无边框全屏（Windows 通知状态可能是 QUNS_BUSY），因此不能只靠
+        通知状态判断：铺满显示器且没有标题栏/可缩放边框的窗口也算。普通最大化
+        或带标题栏的铺满窗口不算，桌面卡片/Dock 的“铺满屏幕”规则仍用
+        foreground_covers_monitor()。
         """
         try:
-            if not self._foreground_window(own_hwnd):
+            fg = self._foreground_window(own_hwnd)
+            if not fg:
                 return False
-            if not _shell_fullscreen_active():
+            if not self.foreground_covers_monitor(own_hwnd):
                 return False
-            return self.foreground_covers_monitor(own_hwnd)
+            if _shell_fullscreen_active():
+                return True
+            style = int(_u32.GetWindowLongPtrW(fg, GWL_STYLE)) & 0xFFFFFFFF
+            frameless = (style & WS_CAPTION) != WS_CAPTION and not (style & WS_THICKFRAME)
+            return frameless
         except Exception:  # noqa: BLE001
             return False
 

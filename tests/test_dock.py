@@ -8,7 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 from tidisle.core.config import DEFAULTS, cfg
-from tidisle.services import launcher
+from tidisle.services import launcher, recycle_bin
 from tidisle.services.updater import UpdateService
 from tidisle.ui.dock import Dock
 from tidisle.ui.glass import Backdrop
@@ -205,6 +205,28 @@ class DockTests(unittest.TestCase):
         self.assertGreater(dock._mag[2].x, 1.3)
         self.assertAlmostEqual(dock._mag[1].x, 1.0, places=2)
         self.assertAlmostEqual(dock._mag[0].x, 1.0, places=2)
+
+    def test_hover_only_on_icon_not_tooltip_or_slot_gap(self):
+        dock, _, cursor = self.make_dock(auto_hide=False)
+        dock._poll.stop()
+        center = dock._icon_center_global(1).toPoint()
+        cursor[0] = center
+        dock._poll_cursor()
+        self.assertEqual(dock._hover_i, 1)
+        QTest.qWait(300)
+        self.assertGreater(dock._mag[1].x, 1.3)
+
+        # 图标上方显示名称的区域不算悬停，鼠标移过去后放大应结束。
+        tooltip_point = center + QtCore.QPoint(0, -50)
+        self.assertEqual(dock._hover_index_at(tooltip_point), -1)
+        cursor[0] = tooltip_point
+        dock._poll_cursor()
+        self.assertEqual(dock._hover_i, -1)
+        self.assertLess(dock._mag[1].target, 1.05)
+
+        # 图标之间的空隙也不算悬停。
+        gap = dock._icon_center_global(0).toPoint() + QtCore.QPoint(int(dock._slot_px / 2), 0)
+        self.assertEqual(dock._hover_index_at(gap), -1)
 
     def test_autohide_reveals_at_bottom_and_hides_after_leaving(self):
         dock, _, cursor = self.make_dock(auto_hide=True)
@@ -593,6 +615,108 @@ class DockTests(unittest.TestCase):
         self.assertEqual(len(cfg.get("launcher")), 3)
         self.assertEqual(len(dock._entries), 3)
         self.assertTrue(document.exists())
+
+    def test_dropping_files_on_recycle_bin_recycles_them(self):
+        cfg.data["launcher"].insert(0, {
+            "name": "回收站",
+            "path": "shell:RecycleBinFolder",
+            "icon": "builtin:recycle_bin",
+        })
+        dock, _, _ = self.make_dock(auto_hide=False)
+        dock._poll.stop()
+        self.assertTrue(dock._is_recycle_index(0))
+        self.assertFalse(dock._is_recycle_index(1))
+        dropped = self.root / "trash-me.txt"
+        dropped.write_text("trash", encoding="utf-8")
+        folder = self.root / "trash-folder"
+        folder.mkdir()
+        mime = QtCore.QMimeData()
+        mime.setUrls([
+            QtCore.QUrl.fromLocalFile(str(dropped)),
+            QtCore.QUrl.fromLocalFile(str(folder)),
+        ])
+        center = dock._icon_center_global(0).toPoint()
+        self.assertTrue(dock._is_recycle_index(dock._hover_index_at(center)))
+        local = dock.mapFromGlobal(center)
+        enter = QtGui.QDragEnterEvent(
+            local,
+            Qt.DropAction.MoveAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        dock.dragEnterEvent(enter)
+        self.assertTrue(enter.isAccepted())
+        self.assertEqual(enter.dropAction(), Qt.DropAction.MoveAction)
+        notices = []
+        dock.notice.connect(notices.append)
+        with mock.patch.object(
+            recycle_bin, "recycle_paths", return_value=(2, None)
+        ) as recycle:
+            drop = QtGui.QDropEvent(
+                QtCore.QPointF(local),
+                Qt.DropAction.MoveAction,
+                mime,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            dock.dropEvent(drop)
+        self.assertTrue(drop.isAccepted())
+        recycle.assert_called_once()
+        self.assertEqual(notices[-1], "已移到回收站：2 项")
+        self.assertEqual(len(cfg.get("launcher")), 4)
+        self.assertEqual(len(dock._entries), 4)
+        self.assertTrue(dropped.exists())
+        self.assertTrue(folder.is_dir())
+
+    def test_dropping_app_on_recycle_bin_does_not_pin_it(self):
+        cfg.data["launcher"].insert(0, {
+            "name": "回收站",
+            "path": "shell:RecycleBinFolder",
+            "icon": "builtin:recycle_bin",
+        })
+        dock, _, _ = self.make_dock(auto_hide=False)
+        dock._poll.stop()
+        app = self.root / "trash-app.lnk"
+        app.write_bytes(b"fixture")
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(app))])
+        local = dock.mapFromGlobal(dock._icon_center_global(0).toPoint())
+        notices = []
+        dock.notice.connect(notices.append)
+        with mock.patch.object(
+            recycle_bin, "recycle_paths", return_value=(1, None)
+        ) as recycle:
+            drop = QtGui.QDropEvent(
+                QtCore.QPointF(local),
+                Qt.DropAction.MoveAction,
+                mime,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            dock.dropEvent(drop)
+        recycle.assert_called_once()
+        self.assertEqual(notices[-1], "已移到回收站：1 项")
+        self.assertEqual(len(cfg.get("launcher")), 4)
+        self.assertEqual(len(dock._entries), 4)
+
+    def test_empty_recycle_bin_calls_shell_and_reports(self):
+        dock, _, _ = self.make_dock(auto_hide=False)
+        notices = []
+        dock.notice.connect(notices.append)
+        with mock.patch.object(
+            recycle_bin, "empty_recycle_bin", return_value=(True, None)
+        ) as empty:
+            dock._empty_recycle_bin(confirm=False)
+        empty.assert_called_once_with(int(dock.winId()), confirm=False)
+        self.assertEqual(notices[-1], "回收站已清空")
+        with mock.patch.object(
+            recycle_bin,
+            "empty_recycle_bin",
+            return_value=(False, "Shell 错误 0x00000005"),
+        ):
+            dock._empty_recycle_bin(confirm=False)
+        self.assertEqual(notices[-1], "未能清空回收站：Shell 错误 0x00000005")
 
     def test_drop_never_accepts_move_only_drag(self):
         dock, _, _ = self.make_dock(auto_hide=False)

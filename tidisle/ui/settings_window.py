@@ -1013,7 +1013,7 @@ class SettingsWindow(QtWidgets.QDialog):
             SettingRow(
                 G.EYE_OFF,
                 "全屏时隐藏",
-                "铺满屏幕时隐藏桌面卡片和 Dock；全屏应用时连灵动岛一起隐藏",
+                "铺满屏幕时隐藏桌面卡片和 Dock；全屏游戏/无边框全屏时连灵动岛一起隐藏",
                 self.sw_fullscreen,
             ),
             SettingRow(
