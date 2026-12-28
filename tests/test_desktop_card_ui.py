@@ -68,8 +68,10 @@ class DesktopCardUiTests(unittest.TestCase):
                 {
                     "desktop_card": {
                         "enabled": True,
-                        "edge": "right",
-                        "pos": 0.5,
+                        "screen": 0,
+                        "screen_name": "",
+                        "pos_x": 0.94,
+                        "pos_y": 0.5,
                         "hover_expand_ms": 0,
                         "collapse_delay_ms": 0,
                     },
@@ -106,11 +108,11 @@ class DesktopCardUiTests(unittest.TestCase):
         return card, store, cursor
 
     @staticmethod
-    def tab_point(card: DesktopCard) -> QtCore.QPoint:
-        return card._win_origin + QtCore.QPoint(card.width() - 3, card.height() // 2)
+    def pill_point(card: DesktopCard) -> QtCore.QPoint:
+        return card._pill_global.center().toPoint()
 
     def hover_in(self, card: DesktopCard, cursor: list[QtCore.QPoint]):
-        cursor[0] = self.tab_point(card)
+        cursor[0] = self.pill_point(card)
         card._poll_hover()
         card._poll_hover()
         QTest.qWait(90)
@@ -125,12 +127,67 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertEqual(len(card._tiles), 1)
         self.assertFalse(card._empty.isVisible())
 
-        cursor[0] = self.tab_point(card) + QtCore.QPoint(-600, 0)
+        cursor[0] = self.pill_point(card) + QtCore.QPoint(-600, 0)
         card._poll_hover()
         card._poll_hover()
         QTest.qWait(90)
         self.assertFalse(card.expanded)
         self.assertFalse(card._content.isVisible())
+
+    def test_drag_moves_card_and_saves_position(self):
+        file = self.new_file("拖动画布.txt")
+        card, _, cursor = self.make_card([file], show=True)
+        self.hover_in(card, cursor)
+        self.assertTrue(card.expanded)
+        start_anchor = QtCore.QPointF(card._anchor)
+        press = card._pill_global.center().toPoint()
+        end = press + QtCore.QPoint(-80, -40)
+        cursor[0] = press
+        card._drag_press(press)
+        card._drag_move(end)
+        cursor[0] = end
+        card._drag_release()
+        QTest.qWait(80)
+        self.assertTrue(card.expanded)
+        self.assertGreater(abs(card._anchor.x() - start_anchor.x()), 20)
+        self.assertAlmostEqual(card._anchor.x(), card._target_global.center().x(), delta=1.0)
+        self.assertAlmostEqual(card._anchor.y(), card._target_global.center().y(), delta=1.0)
+
+        far = card._target_global.center().toPoint() + QtCore.QPoint(-2000, -2000)
+        cursor[0] = far
+        card._poll_hover()
+        card._poll_hover()
+        QTest.qWait(80)
+        self.assertFalse(card.expanded)
+
+        pill = card._pill_global.center().toPoint()
+        end = pill + QtCore.QPoint(90, 60)
+        before_x = cfg.get("desktop_card.pos_x")
+        cursor[0] = pill
+        card._drag_press(pill)
+        card._drag_move(end)
+        cursor[0] = end
+        card._drag_release()
+        QTest.qWait(50)
+        self.assertFalse(card.expanded)
+        self.assertTrue(card._hover_suppressed)
+        self.assertNotEqual(cfg.get("desktop_card.pos_x"), before_x)
+        self.assertAlmostEqual(card._pill_global.center().x(), end.x(), delta=2.0)
+
+        cursor[0] = card._pill_global.center().toPoint()
+        card._poll_hover()
+        card._poll_hover()
+        QTest.qWait(50)
+        self.assertFalse(card.expanded)
+
+        cursor[0] = card._pill_global.center().toPoint() + QtCore.QPoint(-700, 0)
+        card._poll_hover()
+        QTest.qWait(20)
+        cursor[0] = card._pill_global.center().toPoint()
+        card._poll_hover()
+        card._poll_hover()
+        QTest.qWait(80)
+        self.assertTrue(card.expanded)
 
     def test_drop_adds_references_without_moving_originals(self):
         original = self.new_file("原文件.txt")
@@ -216,17 +273,19 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertEqual(window.card_count_label.text(), "已保存 1 项")
         self.assertTrue(window.sw_card.isChecked())
 
-        window._on_card_edge_changed(1)
-        self.assertEqual(card.edge, "left")
-        self.assertEqual(cfg.get("desktop_card.edge"), "left")
-        self.assertEqual(window.card_edge_seg.index, 1)
-
         window._on_card_enabled(False)
         self.assertFalse(cfg.get("desktop_card.enabled"))
         self.assertFalse(card.isVisible())
         window._on_card_enabled(True)
         self.assertTrue(cfg.get("desktop_card.enabled"))
         self.assertTrue(card.isVisible())
+
+        window._reset_card_position()
+        self.assertAlmostEqual(cfg.get("desktop_card.pos_x"), 0.5, places=3)
+        self.assertAlmostEqual(cfg.get("desktop_card.pos_y"), 0.5, places=3)
+        center = card._screen_center()
+        self.assertAlmostEqual(card._pill_global.center().x(), center.x(), delta=1.0)
+        self.assertAlmostEqual(card._pill_global.center().y(), center.y(), delta=1.0)
 
         extra = self.new_file("追加.png")
         window._add_card_selection([str(extra)])

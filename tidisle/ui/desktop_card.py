@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""桌面卡片：贴在屏幕边缘、平时隐藏、鼠标移上去展开的液态玻璃收纳卡片。
+"""桌面卡片：桌面上常驻的液态玻璃小岛，悬停后展开成收纳卡片。
 
-窗口本身是一个固定的透明分层窗口，形状由弹簧驱动，从一条 6 像素细边长成
-圆角卡片；内容由普通 Qt 控件组成，但只在卡片完全展开后显示。卡片数据来自
-``CardStore``，只保存文件/文件夹/快捷方式的路径引用，不会移动或删除原文件。
+收起时是一个可见的圆角小胶囊，按住小岛或展开后的标题栏可以自由拖动，
+位置按屏幕和相对坐标保存。窗口是一个透明分层窗口，形状由弹簧驱动，从小岛
+长成圆角卡片；内容由普通 Qt 控件组成，但只在卡片完全展开后显示。卡片数据
+来自 ``CardStore``，只保存文件/文件夹/快捷方式的路径引用，不会移动或删除原文件。
 """
 from __future__ import annotations
 
@@ -22,14 +23,15 @@ from .anim import Spring, clamp, lerp, smooth
 from .glass import Backdrop
 from .motion import Motion
 from .theme import G, W, icon_font, theme, ui_font
-from .widgets import Card, Hoverable, IconButton, Label, ScrollArea, painter
+from .widgets import Card, Hoverable, IconButton, Label, ScrollArea, Themed, painter
 
 Qt = QtCore.Qt
 
 CARD_W = 344
 CARD_H = 388
 SHADOW = 26
-TAB_W, TAB_H = 6.0, 92.0
+PILL_W, PILL_H = 156.0, 42.0
+EDGE_MARGIN = 8
 RADIUS = 24.0
 MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM = 16, 14, 12
 GRID_COLS = 4
@@ -141,6 +143,95 @@ class _EmptyState(Hoverable):
             "只保存路径引用，不移动原文件",
         )
         p.end()
+
+
+class _HeaderHandle(QtWidgets.QWidget, Themed):
+    """卡片标题栏：自绘标题、数量和拖动点；按住可拖动整个卡片。"""
+
+    def __init__(self, card: "DesktopCard", parent=None):
+        super().__init__(parent)
+        self.card = card
+        self.title = "桌面卡片"
+        self.count_text = "空"
+        self._pressing = False
+        self.setFixedHeight(32)
+        self.setAcceptDrops(False)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setToolTip("按住拖动卡片")
+        self.setAccessibleName("拖动桌面卡片")
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        lay.addStretch(1)
+        self.add_btn = IconButton(G.ADD, 28, 13, "添加到桌面卡片", self)
+        self.gear_btn = IconButton(G.GEAR, 28, 13, "打开桌面卡片设置", self)
+        lay.addWidget(self.add_btn)
+        lay.addWidget(self.gear_btn)
+        self._hook_theme()
+
+    def set_count(self, text: str):
+        self.count_text = text or "空"
+        self.setAccessibleName(f"拖动桌面卡片，{self.count_text}")
+        self.setAccessibleDescription("按住可拖动桌面卡片；鼠标停在小岛上会展开卡片")
+        self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        title_font = ui_font(15.5, W.Bold)
+        title_fm = QtGui.QFontMetrics(title_font)
+        title_w = title_fm.horizontalAdvance(self.title)
+        p.setFont(title_font)
+        p.setPen(theme.text())
+        p.drawText(
+            QtCore.QRectF(0, 0, title_w + 2, self.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            self.title,
+        )
+        count_font = ui_font(10.8)
+        count_fm = QtGui.QFontMetrics(count_font)
+        count_w = count_fm.horizontalAdvance(self.count_text)
+        count_x = title_w + 4
+        p.setFont(count_font)
+        p.setPen(theme.text3())
+        p.drawText(
+            QtCore.QRectF(count_x, 0, count_w + 4, self.height() - 1),
+            Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
+            self.count_text,
+        )
+        # 6 个点提示可以按住拖动
+        gx = count_x + count_w + 12
+        cy = self.height() / 2.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.text3(0.52))
+        for col in (0, 1):
+            for row in (-1, 0, 1):
+                p.drawEllipse(QtCore.QPointF(gx + col * 4.0, cy + row * 4.0), 1.25, 1.25)
+        p.end()
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(e)
+            return
+        self._pressing = True
+        self.card._drag_press(e.globalPosition().toPoint())
+        e.accept()
+
+    def mouseMoveEvent(self, e):
+        if self._pressing and (e.buttons() & Qt.MouseButton.LeftButton):
+            self.card._drag_move(e.globalPosition().toPoint())
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._pressing and e.button() == Qt.MouseButton.LeftButton:
+            self._pressing = False
+            self.card._drag_release()
+            e.accept()
+            return
+        self._pressing = False
+        super().mouseReleaseEvent(e)
 
 
 class _CardItem(Hoverable):
@@ -287,26 +378,39 @@ class DesktopCard(QtWidgets.QWidget):
         )
         self.setWindowTitle("Tidisle 桌面卡片")
         self.setAccessibleName("桌面卡片")
-        self.setAccessibleDescription("贴边隐藏的桌面收纳卡片，只保存文件引用，不移动原文件")
+        self.setAccessibleDescription("桌面上的收纳小岛，悬停展开成卡片；只保存文件引用，不移动原文件")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
 
         self.store = store if store is not None else CardStore()
         self._cursor = cursor_fn or (lambda: QtGui.QCursor.pos())
-        self._scr = screen or QtGui.QGuiApplication.primaryScreen()
-        self.edge = self._configured_edge()
+        self._scr = self._pick_initial_screen(screen)
+        self._anchor = self._load_anchor()
         self.expanded = False
         self._fs_hidden = False
         self._drag_active = False
+        self._window_dragging = False
+        self._drag_candidate = False
+        self._drag_origin = QtCore.QPoint(0, 0)
+        self._drag_start_origin = QtCore.QPoint(0, 0)
+        self._last_drag_pos = QtCore.QPoint(0, 0)
+        self._cursor_overridden = False
+        self._hover_suppressed = False
         self._hover_since: float | None = None
         self._out_since: float | None = None
         self._built_signature: tuple | None = None
         self._tiles: list[_CardItem] = []
         self._active_menu: QtWidgets.QMenu | None = None
         self._card_w, self._card_h = float(CARD_W), float(CARD_H)
+        self._pill_local = QtCore.QRectF()
+        self._card_local = QtCore.QRectF()
+        self._pill_global = QtCore.QRectF()
+        self._target_global = QtCore.QRectF()
+        self._window_rect = QtCore.QRect()
         self._win_origin = QtCore.QPoint(0, 0)
         self._shape_rect = QtCore.QRectF()
         self.path = QtGui.QPainterPath()
@@ -328,7 +432,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._relayout()
         self._rebuild_items()
         theme.changed.connect(self.update)
-        self._connect_screen()
+        self._connect_screen_events()
         app = QtGui.QGuiApplication.instance()
         if app is not None:
             try:
@@ -337,11 +441,6 @@ class DesktopCard(QtWidgets.QWidget):
                 pass
 
     # ------------------------------------------------------------------ 配置与屏幕
-    @staticmethod
-    def _configured_edge() -> str:
-        edge = cfg.get("desktop_card.edge", "right")
-        return edge if edge in ("left", "right") else "right"
-
     @staticmethod
     def _cfg_ms(key: str, default: int) -> int:
         try:
@@ -352,7 +451,57 @@ class DesktopCard(QtWidgets.QWidget):
     def enabled(self) -> bool:
         return bool(cfg.get("desktop_card.enabled", True))
 
-    def _connect_screen(self):
+    def _pick_initial_screen(self, preferred):
+        screens = list(QtGui.QGuiApplication.screens())
+        name = str(cfg.get("desktop_card.screen_name", "") or "")
+        if name:
+            for scr in screens:
+                if scr.name() == name:
+                    return scr
+        if preferred is not None:
+            return preferred
+        return QtGui.QGuiApplication.primaryScreen() or (screens[0] if screens else None)
+
+    def _clamp_anchor(self, point: QtCore.QPointF, scr=None) -> QtCore.QPointF:
+        scr = scr or self._scr
+        if scr is None:
+            return QtCore.QPointF(point)
+        avail = scr.availableGeometry()
+        lo_x, hi_x = avail.left() + PILL_W / 2.0, avail.right() + 1 - PILL_W / 2.0
+        lo_y, hi_y = avail.top() + PILL_H / 2.0, avail.bottom() + 1 - PILL_H / 2.0
+        x = avail.left() + avail.width() / 2.0 if lo_x > hi_x else clamp(point.x(), lo_x, hi_x)
+        y = avail.top() + avail.height() / 2.0 if lo_y > hi_y else clamp(point.y(), lo_y, hi_y)
+        return QtCore.QPointF(x, y)
+
+    def _load_anchor(self) -> QtCore.QPointF:
+        scr = self._scr
+        if scr is None:
+            return QtCore.QPointF()
+        avail = scr.availableGeometry()
+        try:
+            fx = float(cfg.get("desktop_card.pos_x", 0.94))
+        except (TypeError, ValueError):
+            fx = 0.94
+        try:
+            fy = float(cfg.get("desktop_card.pos_y", 0.5))
+        except (TypeError, ValueError):
+            fy = 0.5
+        point = QtCore.QPointF(
+            avail.left() + clamp(fx, 0.0, 1.0) * avail.width(),
+            avail.top() + clamp(fy, 0.0, 1.0) * avail.height(),
+        )
+        return self._clamp_anchor(point, scr)
+
+    def _screen_center(self) -> QtCore.QPointF:
+        if self._scr is None:
+            return QtCore.QPointF()
+        avail = self._scr.availableGeometry()
+        return QtCore.QPointF(
+            avail.left() + avail.width() / 2.0,
+            avail.top() + avail.height() / 2.0,
+        )
+
+    def _connect_screen_events(self):
         if self._scr is None:
             return
         for signal_name in ("availableGeometryChanged", "geometryChanged"):
@@ -363,14 +512,35 @@ class DesktopCard(QtWidgets.QWidget):
                 except Exception:  # noqa: BLE001
                     pass
 
+    def _disconnect_screen_events(self, scr):
+        if scr is None:
+            return
+        for signal_name in ("availableGeometryChanged", "geometryChanged"):
+            signal = getattr(scr, signal_name, None)
+            if signal is not None:
+                try:
+                    signal.disconnect(self._on_screen_geometry_changed)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _set_screen(self, screen) -> bool:
+        if screen is None or screen is self._scr:
+            return False
+        self._disconnect_screen_events(self._scr)
+        self._scr = screen
+        self._connect_screen_events()
+        return True
+
     def _on_screen_geometry_changed(self, *args):
-        self._relayout()
+        if not self._window_dragging:
+            self._relayout()
 
     def _on_screen_removed(self, screen):
         if screen is not self._scr:
             return
-        self._scr = QtGui.QGuiApplication.primaryScreen()
-        self._connect_screen()
+        self._cancel_window_drag()
+        self._set_screen(QtGui.QGuiApplication.primaryScreen())
+        self._anchor = self._screen_center()
         self._relayout()
 
     def _relayout(self):
@@ -378,40 +548,78 @@ class DesktopCard(QtWidgets.QWidget):
         if scr is None:
             return
         avail = scr.availableGeometry()
-        card_w = min(float(CARD_W), float(max(220, avail.width() - SHADOW - 8)))
-        card_h = min(float(CARD_H), float(max(220, avail.height() - 2 * SHADOW - 16)))
-        win_w = int(round(card_w + SHADOW))
-        win_h = int(round(card_h + 2 * SHADOW))
-        try:
-            pos = float(cfg.get("desktop_card.pos", 0.5))
-        except (TypeError, ValueError):
-            pos = 0.5
-        pos = clamp(pos, 0.0, 1.0)
-        anchor = avail.top() + pos * avail.height()
-        win_y = int(round(anchor - win_h / 2.0))
-        win_y = max(avail.top(), min(win_y, avail.bottom() + 1 - win_h))
-        win_x = avail.left() if self.edge == "left" else avail.right() + 1 - win_w
+        card_w = min(float(CARD_W), float(max(220, avail.width() - 2 * EDGE_MARGIN)))
+        card_h = min(float(CARD_H), float(max(220, avail.height() - 2 * EDGE_MARGIN)))
         self._card_w, self._card_h = card_w, card_h
-        self.setFixedSize(win_w, win_h)
-        self.move(win_x, win_y)
-        self._win_origin = QtCore.QPoint(win_x, win_y)
+        self._anchor = self._clamp_anchor(self._anchor, scr)
+        anchor = self._anchor
+        pill = QtCore.QRectF(
+            anchor.x() - PILL_W / 2.0,
+            anchor.y() - PILL_H / 2.0,
+            PILL_W,
+            PILL_H,
+        )
+        card_x = clamp(
+            anchor.x() - card_w / 2.0,
+            avail.left() + EDGE_MARGIN,
+            avail.right() + 1 - EDGE_MARGIN - card_w,
+        )
+        card_y = clamp(
+            anchor.y() - card_h / 2.0,
+            avail.top() + EDGE_MARGIN,
+            avail.bottom() + 1 - EDGE_MARGIN - card_h,
+        )
+        target = QtCore.QRectF(card_x, card_y, card_w, card_h)
+        union = target.united(pill).adjusted(-SHADOW, -SHADOW, SHADOW, SHADOW).toAlignedRect()
+        self._pill_global = QtCore.QRectF(pill)
+        self._target_global = QtCore.QRectF(target)
+        self._window_rect = QtCore.QRect(union)
+        offset = QtCore.QPointF(union.topLeft())
+        self._pill_local = pill.translated(-offset)
+        self._card_local = target.translated(-offset)
+        self._win_origin = union.topLeft()
+        if self.width() != union.width() or self.height() != union.height():
+            self.setFixedSize(union.size())
+        if self.pos() != union.topLeft():
+            self.move(union.topLeft())
         self._update_shape()
         self._content.setGeometry(self._content_rect())
         if self.isVisible():
             self._request_backdrop(urgent=True)
 
-    def _full_card_rect(self) -> QtCore.QRectF:
-        x = SHADOW if self.edge == "right" else 0.0
-        return QtCore.QRectF(x, SHADOW, self._card_w, self._card_h)
-
     def _content_rect(self) -> QtCore.QRect:
-        rect = self._full_card_rect().adjusted(
+        rect = self._card_local.adjusted(
             MARGIN_X, MARGIN_TOP, -MARGIN_X, -MARGIN_BOTTOM
         )
         return rect.toAlignedRect()
 
-    def _full_card_hit(self) -> QtCore.QRectF:
-        return self._full_card_rect().adjusted(-8, -10, 8, 10)
+    def _save_anchor_config(self):
+        if self._scr is None:
+            return
+        avail = self._scr.availableGeometry()
+        fx = clamp((self._anchor.x() - avail.left()) / max(1, avail.width()), 0.0, 1.0)
+        fy = clamp((self._anchor.y() - avail.top()) / max(1, avail.height()), 0.0, 1.0)
+        screens = list(QtGui.QGuiApplication.screens())
+        try:
+            index = screens.index(self._scr)
+        except ValueError:
+            index = 0
+        cfg.set("desktop_card.screen_name", self._scr.name(), save=False)
+        cfg.set("desktop_card.screen", index, save=False)
+        cfg.set("desktop_card.pos_x", round(fx, 6), save=False)
+        cfg.set("desktop_card.pos_y", round(fy, 6), save=False)
+        try:
+            cfg.save()
+        except OSError:
+            pass
+
+    def reset_position(self):
+        """把卡片放回当前显示器的中央并保存位置。"""
+        if self._scr is not None:
+            self._anchor = self._screen_center()
+        self._relayout()
+        self._save_anchor_config()
+        self.update()
 
     # ------------------------------------------------------------------ 界面搭建
     def _build_content(self):
@@ -421,25 +629,12 @@ class DesktopCard(QtWidgets.QWidget):
         root.setContentsMargins(MARGIN_X, MARGIN_TOP, MARGIN_X, MARGIN_BOTTOM)
         root.setSpacing(8)
 
-        header = QtWidgets.QWidget(self._content)
-        header.setFixedHeight(32)
-        header.setAcceptDrops(False)
-        hl = QtWidgets.QHBoxLayout(header)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.setSpacing(4)
-        title = Label("桌面卡片", 15.5, W.Bold, parent=header)
-        self._count_label = Label("", 10.8, W.Normal, level=3, parent=header)
-        self._count_label.setAccessibleName("卡片项目数量")
-        self._add_btn = IconButton(G.ADD, 28, 13, "添加到桌面卡片", header)
+        self._header = _HeaderHandle(self, self._content)
+        self._add_btn = self._header.add_btn
         self._add_btn.clicked.connect(self._show_add_menu)
-        self._gear_btn = IconButton(G.GEAR, 28, 13, "打开桌面卡片设置", header)
+        self._gear_btn = self._header.gear_btn
         self._gear_btn.clicked.connect(lambda: self.settings_requested.emit())
-        hl.addWidget(title)
-        hl.addWidget(self._count_label, 0, Qt.AlignmentFlag.AlignBottom)
-        hl.addStretch(1)
-        hl.addWidget(self._add_btn)
-        hl.addWidget(self._gear_btn)
-        root.addWidget(header)
+        root.addWidget(self._header)
 
         self._panel = Card(self._content, radius=18, alpha=0.55)
         self._panel.setAcceptDrops(False)
@@ -489,8 +684,16 @@ class DesktopCard(QtWidgets.QWidget):
         self._grid_layout.setRowStretch(rows, 1)
         self._scroll.setVisible(bool(items))
         self._empty.setVisible(not items)
-        self._count_label.setText(f"{len(items)} 项" if items else "空")
+        self._refresh_chrome()
         self._status.setText(self._default_hint())
+
+    def _count_string(self) -> str:
+        return f"{len(self.store.items)} 项" if self.store.items else "空"
+
+    def _refresh_chrome(self):
+        text = self._count_string()
+        self._header.set_count(text)
+        self.setToolTip(f"桌面卡片 · {text}\n按住拖动，悬停展开")
 
     def _default_hint(self) -> str:
         if self.store.items:
@@ -504,55 +707,52 @@ class DesktopCard(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ 形状、绘制
     def _update_shape(self):
+        if self._pill_local.isEmpty() or self._card_local.isEmpty():
+            return
         p = clamp(self._progress.x, 0.0, 1.2)
-        cur_w = max(1.0, lerp(TAB_W, self._card_w, p))
-        cur_h = max(1.0, lerp(TAB_H, self._card_h, p))
-        x = (self.width() - cur_w) if self.edge == "right" else 0.0
-        y = (self.height() - cur_h) / 2.0
-        self._shape_rect = QtCore.QRectF(x, y, cur_w, cur_h)
-        radius = lerp(TAB_W / 2.0, RADIUS, smooth(clamp(p, 0.0, 1.0)))
-        radius = min(radius, cur_w / 2.0, cur_h / 2.0)
+        a, b = self._pill_local, self._card_local
+        rect = QtCore.QRectF(
+            lerp(a.x(), b.x(), p),
+            lerp(a.y(), b.y(), p),
+            lerp(a.width(), b.width(), p),
+            lerp(a.height(), b.height(), p),
+        )
+        radius = lerp(PILL_H / 2.0, RADIUS, smooth(clamp(p, 0.0, 1.0)))
+        radius = min(radius, rect.width() / 2.0, rect.height() / 2.0)
+        self._shape_rect = rect
         self.path = QtGui.QPainterPath()
-        self.path.addRoundedRect(self._shape_rect, radius, radius)
+        self.path.addRoundedRect(rect, radius, radius)
 
     def _inside(self, gp: QtCore.QPoint) -> bool:
-        lp = QtCore.QPointF(gp - self._win_origin)
+        gf = QtCore.QPointF(gp)
         if self.expanded or self._progress.x > 0.02:
-            return self._full_card_hit().contains(lp)
-        tab = QtCore.QRectF(
-            (self.width() - TAB_W) if self.edge == "right" else 0.0,
-            (self.height() - TAB_H) / 2.0,
-            TAB_W,
-            TAB_H,
-        ).adjusted(-12, -18, 12, 18)
-        return tab.contains(lp)
+            return self._target_global.adjusted(-8, -8, 8, 8).contains(gf)
+        return self._pill_global.adjusted(-10, -10, 10, 10).contains(gf)
 
     def paintEvent(self, e):
         if self.path.isEmpty():
             return
         p = painter(self)
         path = self.path
-        if not self.expanded and self._progress.rest:
-            p.fillPath(path, theme.accent)
-            glow = QtGui.QColor(theme.accent)
-            glow.setAlphaF(0.22)
-            p.strokePath(path, QtGui.QPen(glow, 3.0))
-            p.end()
-            return
-
-        sp = path.translated(0, 2.0)
+        lift = 1.0 if not self._window_dragging else 1.35
+        sp = path.translated(0, 2.0 if not self._window_dragging else 3.0)
         for width, alpha in ((18, 5), (10, 9), (4, 14)):
-            p.strokePath(sp, QtGui.QPen(QtGui.QColor(0, 0, 0, alpha), width))
+            p.strokePath(sp, QtGui.QPen(QtGui.QColor(0, 0, 0, int(alpha * lift)), width))
 
-        win_rect = QtCore.QRect(self._win_origin, self.size())
+        need = path.boundingRect().translated(QtCore.QPointF(self._win_origin)).toAlignedRect()
         state = self.backdrop.state
         brush = None
-        if state[0] is not None and state[1].contains(win_rect):
+        if state[0] is not None and state[1].contains(need):
             brush = self.backdrop.brush_for(state, self._win_origin)
         if brush is not None:
             p.fillPath(path, brush)
         else:
-            p.fillPath(path, QtGui.QColor(128, 128, 128, 150))
+            fallback = (
+                QtGui.QColor(36, 36, 42, 232)
+                if theme.dark
+                else QtGui.QColor(239, 241, 246, 232)
+            )
+            p.fillPath(path, fallback)
         p.fillPath(path, theme.tint_brush(self._shape_rect))
         if theme.pal_name == "dark":
             p.fillPath(path, QtGui.QColor(0, 0, 0, 30))
@@ -571,7 +771,58 @@ class DesktopCard(QtWidgets.QWidget):
             accent = QtGui.QColor(theme.accent)
             accent.setAlphaF(0.9)
             p.strokePath(path, QtGui.QPen(accent, 2.0))
+        pp = clamp(self._progress.x, 0.0, 1.0)
+        if pp < 0.60 and not self._content.isVisible():
+            pill_alpha = 1.0 - smooth(clamp(pp / 0.55, 0.0, 1.0))
+            self._paint_pill_content(p, pill_alpha)
         p.end()
+
+    def _paint_pill_content(self, p: QtGui.QPainter, alpha: float):
+        if alpha <= 0.01:
+            return
+        rect = self._pill_local
+        if rect.isEmpty():
+            return
+        p.save()
+        p.setOpacity(max(0.0, min(1.0, alpha)))
+        p.setClipPath(self.path)
+        cy = rect.center().y()
+        x = rect.left() + 13.0
+        p.setFont(icon_font(17))
+        p.setPen(theme.accent)
+        p.drawText(
+            QtCore.QRectF(x, rect.top(), 20, rect.height()),
+            Qt.AlignmentFlag.AlignCenter,
+            G.FOLDER,
+        )
+        x += 21.0
+        title_font = ui_font(12.2, W.DemiBold)
+        title_w = QtGui.QFontMetrics(title_font).horizontalAdvance("桌面卡片")
+        p.setFont(title_font)
+        p.setPen(theme.text(0.96))
+        p.drawText(
+            QtCore.QRectF(x, rect.top(), title_w + 2, rect.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            "桌面卡片",
+        )
+        x += title_w + 6.0
+        count_text = self._count_string()
+        count_font = ui_font(10.4)
+        count_w = QtGui.QFontMetrics(count_font).horizontalAdvance(count_text)
+        p.setFont(count_font)
+        p.setPen(theme.text3(0.95))
+        p.drawText(
+            QtCore.QRectF(x, rect.top(), count_w + 2, rect.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            count_text,
+        )
+        gx = rect.right() - 14.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.text3(0.5))
+        for col in (0, 1):
+            for row in (-1, 0, 1):
+                p.drawEllipse(QtCore.QPointF(gx + col * 4.0, cy + row * 4.5), 1.35, 1.35)
+        p.restore()
 
     # ------------------------------------------------------------------ 动画与悬停
     def _kick(self):
@@ -599,6 +850,15 @@ class DesktopCard(QtWidgets.QWidget):
         if self._progress.rest:
             self._timer.stop()
 
+    @staticmethod
+    def _left_button_down() -> bool:
+        if user32 is not None:
+            try:
+                return bool(user32.GetAsyncKeyState(0x01) & 0x8000)
+            except Exception:  # noqa: BLE001
+                pass
+        return bool(QtWidgets.QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+
     def _poll_hover(self):
         if not self.isVisible() or self._fs_hidden or not self.enabled():
             self._hover_since = self._out_since = None
@@ -609,9 +869,20 @@ class DesktopCard(QtWidgets.QWidget):
             return
         inside = self._inside(gp)
         now = time.monotonic()
+        if not inside:
+            self._hover_suppressed = False
         if inside:
             self._out_since = None
             if not self.expanded:
+                if (
+                    self._hover_suppressed
+                    or self._window_dragging
+                    or self._drag_candidate
+                    or self.locks
+                    or self._left_button_down()
+                ):
+                    self._hover_since = None
+                    return
                 if self._hover_since is None:
                     self._hover_since = now
                 elif (now - self._hover_since) * 1000.0 >= self._cfg_ms(
@@ -622,7 +893,7 @@ class DesktopCard(QtWidgets.QWidget):
         else:
             self._hover_since = None
             if self.expanded:
-                if self.locks:
+                if self.locks or self._window_dragging:
                     self._out_since = None
                     return
                 if self._out_since is None:
@@ -634,7 +905,7 @@ class DesktopCard(QtWidgets.QWidget):
                     self.collapse()
 
     def expand(self):
-        if self._fs_hidden or not self.enabled():
+        if self._fs_hidden or not self.enabled() or self._window_dragging:
             return
         if self.expanded:
             self._kick()
@@ -643,6 +914,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._out_since = None
         self._status.setText(self._default_hint())
         self._progress.to(1.0, *Motion.CARD_ENTER_SPRING)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self._request_backdrop(urgent=True)
         self._kick()
 
@@ -656,6 +928,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._content.hide()
         self._status_timer.stop()
         self._status.setText(self._default_hint())
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
         self._kick()
 
     def _reset_status(self):
@@ -672,8 +945,9 @@ class DesktopCard(QtWidgets.QWidget):
         if not self.isVisible() or self._fs_hidden or self._scr is None:
             return
         self._win_origin = self.mapToGlobal(QtCore.QPoint(0, 0))
-        grect = QtCore.QRect(self._win_origin, self.size())
-        if not self._progress.rest:
+        grect = QtCore.QRect(self._win_origin, self.size()).adjusted(-120, -120, 120, 120)
+        need = self.path.boundingRect().translated(QtCore.QPointF(self._win_origin)).toAlignedRect()
+        if self._window_dragging or not self._progress.rest:
             interval = 1.0 / 30.0
         elif self.expanded:
             try:
@@ -683,11 +957,12 @@ class DesktopCard(QtWidgets.QWidget):
             interval = 1.0 / fps
         else:
             interval = 1.0 / 2.0
+        covered = not need.isEmpty() and self.backdrop.covers(need)
         self.backdrop.request(
             self._scr,
             grect,
             interval,
-            urgent=urgent or not self.backdrop.covers(grect),
+            urgent=urgent or not covered,
         )
 
     def _on_backdrop(self, changed: bool):
@@ -735,15 +1010,18 @@ class DesktopCard(QtWidgets.QWidget):
         self._poll.start()
         self._bd_timer.start()
         self._request_backdrop(urgent=True)
+        self.setCursor(Qt.CursorShape.ArrowCursor if self.expanded else Qt.CursorShape.OpenHandCursor)
         self._kick()
 
     def hideEvent(self, e):
         super().hideEvent(e)
+        self._cancel_window_drag()
         for timer in (self._timer, self._poll, self._bd_timer, self._status_timer):
             timer.stop()
         self._drag_active = False
         self.locks.clear()
         self.expanded = False
+        self._hover_suppressed = False
         self._hover_since = self._out_since = None
         self._progress.snap(0.0)
         self._content.hide()
@@ -751,6 +1029,7 @@ class DesktopCard(QtWidgets.QWidget):
         self.update()
 
     def closeEvent(self, e):
+        self._cancel_window_drag()
         for timer in (self._timer, self._poll, self._bd_timer, self._status_timer):
             timer.stop()
         self.backdrop.stop()
@@ -778,22 +1057,133 @@ class DesktopCard(QtWidgets.QWidget):
             self.show()
             self._kick()
 
-    def set_edge(self, edge: str):
-        edge = edge if edge in ("left", "right") else "right"
-        if edge == self.edge:
+    # ------------------------------------------------------------------ 自由拖动
+    def _can_start_window_drag(self, global_pos: QtCore.QPoint) -> bool:
+        if self._fs_hidden or not self.enabled():
+            return False
+        if self._drag_active or any(lock in self.locks for lock in ("dialog", "menu", "drag")):
+            return False
+        local = QtCore.QPointF(self.mapFromGlobal(global_pos))
+        return self.path.contains(local)
+
+    def _drag_press(self, global_pos: QtCore.QPoint):
+        if self._window_dragging or self._drag_candidate:
             return
-        cfg.set("desktop_card.edge", edge)
-        self.edge = edge
-        self.expanded = False
+        if not self._can_start_window_drag(global_pos):
+            return
+        self._drag_candidate = True
+        self._drag_origin = QtCore.QPoint(global_pos)
+        self._last_drag_pos = QtCore.QPoint(global_pos)
+        self._drag_start_origin = QtCore.QPoint(self.pos())
         self._hover_since = self._out_since = None
-        self._progress.snap(0.0)
-        self._content.hide()
+
+    def _begin_window_drag(self):
+        self._window_dragging = True
+        self._hover_suppressed = True
+        self.locks.add("window")
+        if not self._cursor_overridden:
+            QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.ClosedHandCursor)
+            self._cursor_overridden = True
+        self._hover_since = self._out_since = None
+
+    def _sync_global_rects(self):
+        self._win_origin = QtCore.QPoint(self.pos())
+        origin = QtCore.QPointF(self._win_origin)
+        self._pill_global = self._pill_local.translated(origin)
+        self._target_global = self._card_local.translated(origin)
+        self._anchor = self._pill_global.center()
+
+    def _drag_move(self, global_pos: QtCore.QPoint):
+        if not self._drag_candidate:
+            return
+        self._last_drag_pos = QtCore.QPoint(global_pos)
+        delta = global_pos - self._drag_origin
+        if not self._window_dragging:
+            threshold = max(4, QtWidgets.QApplication.startDragDistance())
+            if delta.manhattanLength() < threshold:
+                return
+            self._begin_window_drag()
+        target = self._drag_start_origin + delta
+        if target != self.pos():
+            self.move(target)
+        self._sync_global_rects()
+        screen = QtGui.QGuiApplication.screenAt(global_pos)
+        if screen is not None and screen is not self._scr:
+            self._set_screen(screen)
+        self._request_backdrop()
+
+    def _finish_window_drag(self):
+        expanded = self.expanded
+        screen = QtGui.QGuiApplication.screenAt(self._last_drag_pos)
+        if screen is not None:
+            self._set_screen(screen)
+        if expanded:
+            self._anchor = self._target_global.center()
+        self._anchor = self._clamp_anchor(self._anchor, self._scr)
+        self._window_dragging = False
         self._relayout()
+        self._save_anchor_config()
+        self._hover_suppressed = True
+        self.setCursor(Qt.CursorShape.ArrowCursor if expanded else Qt.CursorShape.OpenHandCursor)
+
+    def _drag_release(self):
+        if not self._drag_candidate and not self._window_dragging:
+            return
+        started = self._window_dragging
+        self._drag_candidate = False
+        self._drag_origin = QtCore.QPoint(0, 0)
+        if started:
+            self._finish_window_drag()
+        if self._cursor_overridden:
+            QtWidgets.QApplication.restoreOverrideCursor()
+            self._cursor_overridden = False
+        self.locks.discard("window")
+        self._kick()
         self.update()
 
+    def _cancel_window_drag(self):
+        self._drag_candidate = False
+        self._window_dragging = False
+        self._drag_origin = QtCore.QPoint(0, 0)
+        self.locks.discard("window")
+        if self._cursor_overridden:
+            try:
+                QtWidgets.QApplication.restoreOverrideCursor()
+            except Exception:  # noqa: BLE001
+                pass
+            self._cursor_overridden = False
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            before = self._drag_candidate
+            self._drag_press(e.globalPosition().toPoint())
+            if self._drag_candidate and not before:
+                e.accept()
+                return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag_candidate and (e.buttons() & Qt.MouseButton.LeftButton):
+            self._drag_move(e.globalPosition().toPoint())
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._drag_candidate and e.button() == Qt.MouseButton.LeftButton:
+            self._drag_release()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
     def reload_config(self):
-        self.edge = self._configured_edge()
+        chosen = self._pick_initial_screen(self._scr)
+        if chosen is not None:
+            self._set_screen(chosen)
+        self._anchor = self._load_anchor()
         self.expanded = False
+        self._hover_suppressed = False
+        self._hover_since = self._out_since = None
         self._progress.snap(0.0)
         self._content.hide()
         self._relayout()
@@ -802,6 +1192,7 @@ class DesktopCard(QtWidgets.QWidget):
         else:
             self.show()
             self._apply_noactivate()
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
         self._kick()
 
     # ------------------------------------------------------------------ 数据操作
@@ -856,6 +1247,7 @@ class DesktopCard(QtWidgets.QWidget):
         return count
 
     def _after_store_change(self):
+        self._refresh_chrome()
         if self._content.isVisible():
             self._rebuild_items()
         else:
@@ -915,6 +1307,7 @@ class DesktopCard(QtWidgets.QWidget):
         menu.addAction("添加文件夹…").triggered.connect(lambda _=False: self._pick_folder())
         menu.addSeparator()
         menu.addAction("桌面卡片设置…").triggered.connect(lambda _=False: self.settings_requested.emit())
+        menu.addAction("回到屏幕中央").triggered.connect(lambda _=False: self.reset_position())
         if self.store.items:
             menu.addSeparator()
             menu.addAction(f"清空卡片（{len(self.store.items)} 项）…").triggered.connect(

@@ -439,9 +439,7 @@ def main():
         a = cm.addAction(("✓  " if desktop_card.enabled() else "    ") + "显示桌面卡片")
         a.triggered.connect(lambda: desktop_card.set_enabled(not desktop_card.enabled()))
         cm.addSeparator()
-        for edge, label in (("right", "贴在右侧"), ("left", "贴在左侧")):
-            a = cm.addAction(("✓  " if desktop_card.edge == edge else "    ") + label)
-            a.triggered.connect(lambda _=False, e=edge: desktop_card.set_edge(e))
+        cm.addAction("回到屏幕中央").triggered.connect(lambda _=False: desktop_card.reset_position())
         cm.addSeparator()
         cm.addAction("卡片设置…").triggered.connect(lambda: open_settings("card"))
         menu.addAction("编辑配置 config.json").triggered.connect(lambda: os.startfile(str(CONFIG_PATH)))  # noqa: S606

@@ -22,8 +22,10 @@
   },
   "desktop_card": {
     "enabled": true,
-    "edge": "right",
-    "pos": 0.5,
+    "screen": 0,
+    "screen_name": "",
+    "pos_x": 0.94,
+    "pos_y": 0.5,
     "hover_expand_ms": 110,
     "collapse_delay_ms": 260
   },

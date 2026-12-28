@@ -38,10 +38,12 @@ DEFAULTS: dict = {
         "passthrough": False,       # 可穿透：鼠标穿过灵动岛，只响应右键（不影响展开 / 收起）
     },
     "desktop_card": {
-        "enabled": True,            # 桌面边缘的收纳卡片
-        "edge": "right",            # right / left
-        "pos": 0.5,                 # 沿屏幕边缘的垂直位置 0..1
-        "hover_expand_ms": 110,     # 鼠标停在细边多久后展开
+        "enabled": True,            # 桌面上的收纳小岛与卡片
+        "screen": 0,                # 显示器序号（兼容/回退）
+        "screen_name": "",          # 拖动后记住的显示器名称
+        "pos_x": 0.94,              # 小岛中心在可用区域内的水平比例 0..1
+        "pos_y": 0.5,               # 小岛中心在可用区域内的垂直比例 0..1
+        "hover_expand_ms": 110,     # 鼠标停在小岛上多久后展开
         "collapse_delay_ms": 260,   # 鼠标离开多久后收起
     },
     "hotkeys": {

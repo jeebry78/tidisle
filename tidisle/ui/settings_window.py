@@ -954,13 +954,12 @@ class SettingsWindow(QtWidgets.QDialog):
     def _build_card_page(self):
         area, lay = self._make_page(
             "桌面卡片",
-            "贴在屏幕边缘，平时只露一条细边；鼠标移上去展开成卡片。卡片只保存路径引用，不移动、不删除原文件。",
+            "桌面上的液态玻璃小岛，平时以小岛形态留在桌面上，鼠标移上去展开成卡片。卡片只保存路径引用，不移动、不删除原文件。",
         )
         self.sw_card = Switch(self._card_enabled())
         self.sw_card.toggled.connect(self._on_card_enabled)
-        self.card_edge_seg = _SegmentedField(["贴在右侧", "贴在左侧"], height=30)
-        self.card_edge_seg.setFixedWidth(210)
-        self.card_edge_seg.changed.connect(self._on_card_edge_changed)
+        self.btn_card_reset = PillButton("回到中央", G.REFRESH, parent=self, height=30)
+        self.btn_card_reset.clicked.connect(self._reset_card_position)
 
         self.btn_card_add_files = PillButton("添加文件…", G.ADD, parent=self, height=30)
         self.btn_card_add_files.clicked.connect(self._pick_card_files)
@@ -976,9 +975,9 @@ class SettingsWindow(QtWidgets.QDialog):
         actions.addWidget(self.btn_card_clear)
 
         self._add_group(lay, [
-            SettingRow(G.FOLDER, "显示桌面卡片", "关闭后屏幕边缘的细条也会隐藏", self.sw_card),
-            SettingRow(G.POINTER, "停靠边缘", "贴在屏幕左侧或右侧，默认位于屏幕垂直中央", self.card_edge_seg),
-            SettingRow(G.ADD, "卡片项目", f"也可直接拖到卡片上；最多保存 {MAX_ITEMS} 项", actions),
+            SettingRow(G.FOLDER, "显示桌面卡片", "关闭后桌面上的小岛和卡片都会隐藏", self.sw_card),
+            SettingRow(G.POINTER, "位置", "按住折叠小岛或展开后的标题栏拖动，位置会自动保存", self.btn_card_reset),
+            SettingRow(G.ADD, "卡片项目", f"也可直接拖到小岛或卡片上；最多保存 {MAX_ITEMS} 项", actions),
         ])
 
         info = Card(radius=16, alpha=0.9)
@@ -1169,12 +1168,6 @@ class SettingsWindow(QtWidgets.QDialog):
         if not hasattr(self, "sw_card"):
             return
         self._set_switch(self.sw_card, self._card_enabled())
-        edge = (
-            self.desktop_card.edge
-            if self.desktop_card is not None
-            else cfg.get("desktop_card.edge", "right")
-        )
-        self.card_edge_seg.set_index(1 if edge == "left" else 0)
         self._update_card_count()
 
     def _update_card_count(self, count=None):
@@ -1197,12 +1190,18 @@ class SettingsWindow(QtWidgets.QDialog):
             cfg.set("desktop_card.enabled", bool(checked))
         self._sync_card_ui()
 
-    def _on_card_edge_changed(self, index: int):
-        edge = "left" if index == 1 else "right"
+    def _reset_card_position(self):
         if self.desktop_card is not None:
-            self.desktop_card.set_edge(edge)
+            self.desktop_card.reset_position()
         else:
-            cfg.set("desktop_card.edge", edge)
+            cfg.set("desktop_card.screen_name", "", save=False)
+            cfg.set("desktop_card.screen", 0, save=False)
+            cfg.set("desktop_card.pos_x", 0.5, save=False)
+            cfg.set("desktop_card.pos_y", 0.5, save=False)
+            try:
+                cfg.save()
+            except OSError:
+                pass
         self._sync_card_ui()
 
     def _pick_card_files(self):
