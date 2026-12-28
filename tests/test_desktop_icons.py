@@ -134,17 +134,38 @@ class DesktopIconsLogicTests(unittest.TestCase):
                 mock.patch.object(mod, "_u", _FakeU(visible=True)):
             self.assertFalse(service.icons_hidden())
 
-    def test_config_switch_installs_and_removes_mouse_hook(self):
+    def test_config_switch_starts_and_stops_mouse_polling(self):
         service = self.make_service()
         with self.enabled(True), \
-                mock.patch.object(service, "_install_hook") as install, \
-                mock.patch.object(service, "_uninstall_hook") as uninstall:
+                mock.patch.object(service, "_start_listener") as start, \
+                mock.patch.object(service, "_stop_listener") as stop:
             service.set_double_click_enabled(False)
             self.assertFalse(cfg.get("desktop.double_click_hide_icons"))
-            uninstall.assert_called_once()
+            stop.assert_called_once()
             service.set_double_click_enabled(True)
             self.assertTrue(cfg.get("desktop.double_click_hide_icons"))
-            install.assert_called_once()
+            start.assert_called_once()
+        self.assertFalse(hasattr(service, "_hook"))
+
+    def test_polling_detects_double_click_without_global_hook(self):
+        service = self.make_service()
+        service._timer.stop()
+        states = iter([0x8000, 0, 0, 0x8000])
+
+        class MouseU:
+            def GetAsyncKeyState(self, vk):
+                return next(states, 0)
+
+            def GetCursorPos(self, point):
+                point._obj.x, point._obj.y = 100, 200
+                return 1
+
+        with self.enabled(True), mock.patch.object(mod, "_u", MouseU()), \
+                mock.patch.object(service, "_on_double_click") as click:
+            for _ in range(4):
+                service._poll_mouse()
+            QTest.qWait(10)
+        click.assert_called_once_with(100, 200)
 
 
 class _FakeDesktopIcons:

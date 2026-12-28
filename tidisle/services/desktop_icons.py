@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """桌面图标显示切换与双击桌面手势。
 
-双击事件用 WH_MOUSE_LL 观察，不拦截鼠标消息；检测到双击后异步判断落点：
-必须是桌面背景（Progman/WorkerW），并且没有点中桌面图标，才向桌面的
-SHELLDLL_DefView 发送 Windows 自带的“显示桌面图标”命令（0x7402）。
+双击通过轻量定时轮询鼠标左键状态识别，不安装全局鼠标钩子（避免每次鼠标移动
+都进入 Python 回调造成卡顿）。检测到双击后异步判断落点：必须是桌面背景
+（Progman/WorkerW），并且没有点中桌面图标，才向桌面的 SHELLDLL_DefView 发送
+Windows 自带的“显示桌面图标”命令（0x7402）。
 """
 from __future__ import annotations
 
@@ -16,10 +17,8 @@ from PySide6 import QtCore
 
 from ..core.config import cfg
 
-WM_LBUTTONDOWN = 0x0201
 WM_COMMAND = 0x0111
 IDM_SHOW_DESKTOP_ICONS = 0x7402
-WH_MOUSE_LL = 14
 GA_ROOT = 2
 LVM_HITTEST = 0x1000 + 18
 
@@ -51,14 +50,12 @@ if os.name == "nt":  # pragma: no branch - 项目只发布 Windows 版本
     _u.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
     _u.ScreenToClient.restype = wintypes.BOOL
     _u.GetDoubleClickTime.restype = wintypes.UINT
+    _u.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _u.GetAsyncKeyState.restype = ctypes.c_short
+    _u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    _u.GetCursorPos.restype = wintypes.BOOL
     _u.GetSystemMetrics.argtypes = [ctypes.c_int]
     _u.GetSystemMetrics.restype = ctypes.c_int
-    _u.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
-    _u.CallNextHookEx.restype = ctypes.c_ssize_t
-    _u.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
-    _u.UnhookWindowsHookEx.restype = wintypes.BOOL
-    _k.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
-    _k.GetModuleHandleW.restype = wintypes.HMODULE
     _k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     _k.OpenProcess.restype = wintypes.HANDLE
     _k.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -79,15 +76,6 @@ if os.name == "nt":  # pragma: no branch - 项目只发布 Windows 版本
     ]
     _k.ReadProcessMemory.restype = wintypes.BOOL
 
-    class MSLLHOOKSTRUCT(ctypes.Structure):
-        _fields_ = [
-            ("pt", wintypes.POINT),
-            ("mouseData", wintypes.DWORD),
-            ("flags", wintypes.DWORD),
-            ("time", wintypes.DWORD),
-            ("dwExtraInfo", ctypes.c_size_t),
-        ]
-
     class LVHITTESTINFO(ctypes.Structure):
         _fields_ = [
             ("pt", wintypes.POINT),
@@ -99,17 +87,12 @@ if os.name == "nt":  # pragma: no branch - 项目只发布 Windows 版本
         ]
 
     WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    HOOKPROC = ctypes.WINFUNCTYPE(
-        ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
-    )
-    _u.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
-    _u.SetWindowsHookExW.restype = ctypes.c_void_p
     _u.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
     _u.EnumWindows.restype = wintypes.BOOL
 else:  # pragma: no cover
     _u = _k = None
-    MSLLHOOKSTRUCT = LVHITTESTINFO = None
-    WNDENUMPROC = HOOKPROC = None
+    LVHITTESTINFO = None
+    WNDENUMPROC = None
 
 
 def _class_name(hwnd) -> str:
@@ -144,14 +127,17 @@ class DesktopIconsService(QtCore.QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._hook = None
-        self._hook_proc = None
         self._last_down: tuple[float, int, int] | None = None
         self._double_ms = 500
         self._double_w = 4
         self._double_h = 4
+        self._left_down = False
+        self._timer = QtCore.QTimer(self)
+        self._timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(12)
+        self._timer.timeout.connect(self._poll_mouse)
 
-    # ------------------------------------------------------------------ 配置/hook 生命周期
+    # ------------------------------------------------------------------ 配置/轮询生命周期
     def double_click_enabled(self) -> bool:
         return bool(cfg.get("desktop.double_click_hide_icons", True))
 
@@ -159,76 +145,72 @@ class DesktopIconsService(QtCore.QObject):
         self.reload_config()
 
     def stop(self):
-        self._uninstall_hook()
+        self._stop_listener()
 
     def reload_config(self):
-        if self.double_click_enabled():
-            self._install_hook()
-        else:
-            self._uninstall_hook()
+        self._apply_enabled()
 
     def set_double_click_enabled(self, on: bool):
         cfg.set("desktop.double_click_hide_icons", bool(on))
-        if self.double_click_enabled():
-            self._install_hook()
-        else:
-            self._uninstall_hook()
+        self._apply_enabled()
 
-    def _install_hook(self):
-        if os.name != "nt" or self._hook:
+    def _apply_enabled(self):
+        if self.double_click_enabled():
+            self._start_listener()
+        else:
+            self._stop_listener()
+
+    def _start_listener(self):
+        if os.name != "nt" or _u is None:
             return
         try:
             self._double_ms = int(_u.GetDoubleClickTime() or 500)
             self._double_w = max(1, int(_u.GetSystemMetrics(36) or 4))
             self._double_h = max(1, int(_u.GetSystemMetrics(37) or 4))
             self._last_down = None
-
-            def proc(code, wparam, lparam):
-                try:
-                    if code == 0 and wparam == WM_LBUTTONDOWN:
-                        info = ctypes.cast(
-                            lparam, ctypes.POINTER(MSLLHOOKSTRUCT)
-                        ).contents
-                        x, y = int(info.pt.x), int(info.pt.y)
-                        now = time.monotonic()
-                        prev = self._last_down
-                        if (
-                            prev is not None
-                            and now - prev[0] <= self._double_ms / 1000.0
-                            and abs(x - prev[1]) <= self._double_w
-                            and abs(y - prev[2]) <= self._double_h
-                        ):
-                            self._last_down = None
-                            QtCore.QTimer.singleShot(
-                                0, lambda px=x, py=y: self._on_double_click(px, py)
-                            )
-                        else:
-                            self._last_down = (now, x, y)
-                except Exception:  # noqa: BLE001
-                    pass
-                return _u.CallNextHookEx(self._hook, code, wparam, lparam)
-
-            self._hook_proc = HOOKPROC(proc)
-            self._hook = _u.SetWindowsHookExW(
-                WH_MOUSE_LL, self._hook_proc, _k.GetModuleHandleW(None), 0
-            )
-            if not self._hook:
-                self._hook_proc = None
-                self._last_down = None
+            self._left_down = bool(int(_u.GetAsyncKeyState(0x01)) & 0x8000)
+            self._timer.start()
         except Exception:  # noqa: BLE001
-            self._hook = None
-            self._hook_proc = None
-            self._last_down = None
+            self._stop_listener()
 
-    def _uninstall_hook(self):
-        if self._hook and _u is not None:
-            try:
-                _u.UnhookWindowsHookEx(self._hook)
-            except Exception:  # noqa: BLE001
-                pass
-        self._hook = None
-        self._hook_proc = None
+    def _stop_listener(self):
+        self._timer.stop()
+        self._left_down = False
         self._last_down = None
+
+    def _poll_mouse(self):
+        """轻量读取鼠标左键状态；只有按下事件才进入双击判断。"""
+        if _u is None or not self.double_click_enabled():
+            return
+        try:
+            # GetAsyncKeyState 低位：自上次读取后是否发生过按下（可捕获两次轮询
+            # 之间非常短的点击）；高位：当前是否仍按住。
+            state = int(_u.GetAsyncKeyState(0x01))
+            down = bool(state & 0x8000)
+            pressed = bool(state & 0x0001) or (down and not self._left_down)
+            self._left_down = down
+            if not pressed:
+                return
+            point = wintypes.POINT()
+            if not _u.GetCursorPos(ctypes.byref(point)):
+                return
+            x, y = int(point.x), int(point.y)
+            now = time.monotonic()
+            prev = self._last_down
+            if (
+                prev is not None
+                and now - prev[0] <= self._double_ms / 1000.0
+                and abs(x - prev[1]) <= self._double_w
+                and abs(y - prev[2]) <= self._double_h
+            ):
+                self._last_down = None
+                QtCore.QTimer.singleShot(
+                    0, lambda px=x, py=y: self._on_double_click(px, py)
+                )
+            else:
+                self._last_down = (now, x, y)
+        except Exception:  # noqa: BLE001
+            self._last_down = None
 
     # ------------------------------------------------------------------ 桌面窗口与图标
     @staticmethod
