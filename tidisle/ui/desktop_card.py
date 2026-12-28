@@ -5,8 +5,8 @@
 拖动会让液桥拉长、收腰并断裂成小液滴，松手后由弹簧吸附到最近的边；位置按
 显示器和吸附边的比例保存。窗口是一个透明分层窗口，形状由弹簧和 ``shape``
 模块的液态几何驱动，从小岛长成贴边卡片；内容由普通 Qt 控件组成，但只在
-卡片完全展开后显示。卡片数据来自 ``CardStore``，只保存路径引用，不会移动
-或删除原文件。
+卡片完全展开后显示。卡片数据来自 ``CardStore``：从桌面直接拖入的项目会移入
+卡片收纳目录，通过添加对话框选择的路径只保存引用；移除卡片记录不会删除磁盘文件。
 """
 from __future__ import annotations
 
@@ -110,8 +110,8 @@ class _EmptyState(Hoverable):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAccessibleName("添加文件或文件夹")
-        self.setAccessibleDescription("单击选择要添加到桌面卡片的文件或文件夹")
-        self.setToolTip("单击添加文件或文件夹")
+        self.setAccessibleDescription("单击选择要添加到桌面卡片的文件或文件夹；从桌面拖入的文件会移入卡片收纳目录")
+        self.setToolTip("单击添加文件或文件夹（只保存引用）")
         self.setAcceptDrops(False)
         self.setMinimumHeight(120)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Expanding)
@@ -149,7 +149,7 @@ class _EmptyState(Hoverable):
         p.drawText(
             QtCore.QRectF(r.left() + 8, cy + 60, r.width() - 16, 20),
             Qt.AlignmentFlag.AlignCenter,
-            "只保存路径引用，不移动原文件",
+            "从桌面拖入的项目会移入收纳目录",
         )
         p.end()
 
@@ -244,7 +244,7 @@ class _HeaderHandle(QtWidgets.QWidget, Themed):
 
 
 class _CardItem(Hoverable):
-    """网格里的一个文件条目。单击打开，可拖出（复制引用），右键更多操作。"""
+    """网格里的一个文件条目。单击打开，可拖出副本，右键更多操作。"""
 
     def __init__(self, path: str, card: "DesktopCard", parent=None):
         super().__init__(parent)
@@ -357,7 +357,7 @@ class _CardItem(Hoverable):
             drag.exec(QtCore.Qt.DropAction.CopyAction)
         finally:
             self.card.locks.discard("drag")
-            self.card._show_status("已拖出文件 · 原文件仍保留")
+            self.card._show_status("已拖出副本 · 文件仍在卡片收纳中")
             self.card._kick()
 
     def contextMenuEvent(self, e):
@@ -387,7 +387,7 @@ class DesktopCard(QtWidgets.QWidget):
         )
         self.setWindowTitle("Tidisle 桌面卡片")
         self.setAccessibleName("桌面卡片")
-        self.setAccessibleDescription("桌面上的收纳小岛，悬停展开成卡片；只保存文件引用，不移动原文件")
+        self.setAccessibleDescription("桌面上的收纳小岛，悬停展开成卡片；桌面文件会移入卡片收纳目录")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
@@ -932,8 +932,8 @@ class DesktopCard(QtWidgets.QWidget):
 
     def _default_hint(self) -> str:
         if self.store.items:
-            return "拖入添加 · 单击打开 · 右键更多"
-        return "点击空白区域或右上角 + 添加文件或文件夹"
+            return "拖入收纳 · 单击打开 · 右键更多"
+        return "点击空白区域或右上角 + 收纳文件或文件夹"
 
     def _ensure_items_current(self):
         signature = tuple((p, os.path.exists(p)) for p in self.store.items)
@@ -1795,9 +1795,9 @@ class DesktopCard(QtWidgets.QWidget):
         self._kick()
 
     # ------------------------------------------------------------------ 数据操作
-    def add_paths(self, paths):
+    def add_paths(self, paths, *, move_desktop: bool = False):
         try:
-            result = self.store.add(paths)
+            result = self.store.add(paths, move_desktop=move_desktop)
         except OSError as exc:
             self._show_status(f"保存卡片失败：{exc}", 4200)
             return None
@@ -1807,11 +1807,28 @@ class DesktopCard(QtWidgets.QWidget):
         return result
 
     def _report_add_result(self, result):
-        if result.added:
-            text = f"已添加 {len(result.added)} 项"
-            if result.skipped:
-                text += f"（跳过 {result.skipped} 项）"
+        if result.added or result.converted:
+            moved = len(result.moved) + len(result.converted)
+            references = max(0, len(result.added) - len(result.moved))
+            if moved and references:
+                text = f"已收纳 {moved} 项，添加引用 {references} 项（原位置保留）"
+            elif moved:
+                text = f"已收纳 {moved} 项，桌面已移走"
+            else:
+                text = f"已添加 {references} 项（原位置保留）"
+            skipped = (
+                len(result.duplicates)
+                + len(result.missing)
+                + len(result.overflow)
+                + len(result.move_failed)
+            )
+            if skipped:
+                text += f"（跳过 {skipped} 项）"
+            if result.move_failed:
+                text += "，移动失败的项目仍在原处"
             self._show_status(text)
+        elif result.move_failed:
+            self._show_status("未能移动到卡片，文件仍在原位置", 4200)
         elif result.overflow:
             self._show_status(f"卡片已满，最多保存 {self.store.limit} 项", 3600)
         elif result.duplicates and not result.missing:
@@ -1829,7 +1846,7 @@ class DesktopCard(QtWidgets.QWidget):
             return False
         if removed:
             self._after_store_change()
-            self._show_status("已从卡片移除，原文件仍保留")
+            self._show_status("已从卡片移除，文件未删除")
         else:
             self._show_status("卡片中没有该项目")
         return removed
@@ -1842,7 +1859,7 @@ class DesktopCard(QtWidgets.QWidget):
             return 0
         if count:
             self._after_store_change()
-            self._show_status(f"已清空卡片中的 {count} 项，原文件未删除", 3600)
+            self._show_status(f"已清空卡片中的 {count} 项，文件未删除", 3600)
         return count
 
     def _after_store_change(self):
@@ -2014,7 +2031,7 @@ class DesktopCard(QtWidgets.QWidget):
             box.setWindowTitle("Tidisle")
             box.setIcon(QtWidgets.QMessageBox.Icon.Question)
             box.setText(f"清空卡片中的 {count} 个项目？")
-            box.setInformativeText("只会移除卡片里的引用，不会删除或移动原文件。")
+            box.setInformativeText("只会清除卡片记录，不会删除已收纳的文件。")
             clear = box.addButton("清空", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
             box.addButton("取消", QtWidgets.QMessageBox.ButtonRole.RejectRole)
             box.exec()
@@ -2046,16 +2063,24 @@ class DesktopCard(QtWidgets.QWidget):
             return
         if self._snapping:
             self._finish_snap_now()
-        e.acceptProposedAction()
+        if e.possibleActions() & Qt.DropAction.CopyAction:
+            e.setDropAction(Qt.DropAction.CopyAction)
+            e.accept()
+        else:
+            e.acceptProposedAction()
         self._drag_active = True
         self.locks.add("drag")
-        self._show_status("松开鼠标，添加到卡片", 8000)
+        self._show_status("松开鼠标，收纳到卡片", 8000)
         self.expand()
         self.update()
 
     def dragMoveEvent(self, e):
         if self._drop_paths(e.mimeData()):
-            e.acceptProposedAction()
+            if e.possibleActions() & Qt.DropAction.CopyAction:
+                e.setDropAction(Qt.DropAction.CopyAction)
+                e.accept()
+            else:
+                e.acceptProposedAction()
         else:
             e.ignore()
 
@@ -2075,7 +2100,12 @@ class DesktopCard(QtWidgets.QWidget):
             e.ignore()
             self.update()
             return
-        e.acceptProposedAction()
-        self.add_paths(paths)
+        # 文件移动由卡片自己执行；对拖放源声明为复制，避免资源管理器再移动/删除一次。
+        if e.possibleActions() & Qt.DropAction.CopyAction:
+            e.setDropAction(Qt.DropAction.CopyAction)
+            e.accept()
+        else:
+            e.acceptProposedAction()
+        self.add_paths(paths, move_desktop=True)
         self.update()
         self._kick()

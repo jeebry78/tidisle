@@ -961,7 +961,7 @@ class SettingsWindow(QtWidgets.QDialog):
     def _build_card_page(self):
         area, lay = self._make_page(
             "桌面卡片",
-            "桌面上的液态玻璃小岛，悬停时展开成卡片；只保存路径引用，不移动、不删除原文件。",
+            "桌面上的液态玻璃小岛，悬停时展开成卡片；从桌面直接拖入的项目会移入收纳目录，桌面不再保留。",
         )
         self.sw_card = Switch(self._card_enabled())
         self.sw_card.toggled.connect(self._on_card_enabled)
@@ -994,7 +994,8 @@ class SettingsWindow(QtWidgets.QDialog):
         self.card_count_label = Label("", 13.5, W.DemiBold)
         ilay.addWidget(self.card_count_label)
         ilay.addWidget(_WrappedLabel(
-            "从卡片移除或清空，只会删除卡片中的引用，不会删除、移动原文件。",
+            "从桌面直接拖入的项目会移入卡片收纳目录，桌面不再保留；通过「添加文件/文件夹」"
+            "选择的项目只保存路径引用。移除或清空只清除卡片记录，不会删除磁盘上的文件。",
             11.5,
             level=2,
         ))
@@ -1270,7 +1271,7 @@ class SettingsWindow(QtWidgets.QDialog):
         answer = QtWidgets.QMessageBox.question(
             self,
             "清空桌面卡片",
-            f"清空卡片中的 {count} 个项目？\n只会移除卡片中的引用，不会删除或移动原文件。",
+            f"清空卡片中的 {count} 个项目？\n只会清除卡片记录，不会删除已收纳的文件。",
             QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
             QtWidgets.QMessageBox.StandardButton.No,
         )

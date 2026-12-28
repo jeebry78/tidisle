@@ -91,8 +91,8 @@ class DesktopCardUiTests(unittest.TestCase):
         path.write_text("fixture", encoding="utf-8")
         return path
 
-    def make_card(self, paths: list[Path], *, show: bool):
-        store = CardStore(self.root / "card-store.json")
+    def make_card(self, paths: list[Path], *, show: bool, desktop_roots=None):
+        store = CardStore(self.root / "card-store.json", desktop_roots=desktop_roots)
         store.add([str(path) for path in paths])
         cursor = [QtCore.QPoint(0, 0)]
         card = DesktopCard(store=store, cursor_fn=lambda: cursor[0])
@@ -375,7 +375,7 @@ class DesktopCardUiTests(unittest.TestCase):
             self.assertAlmostEqual(card._pill_global.height(), PILL_W, delta=1.0)
             self.assertFalse(card.expanded)
 
-    def test_drop_adds_references_without_moving_originals(self):
+    def test_drop_non_desktop_items_keeps_references(self):
         original = self.new_file("原文件.txt")
         dropped = self.new_file("拖入文件.png")
         missing = self.root / "不存在.txt"
@@ -413,6 +413,69 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertNotIn(str(missing), store.items)
         self.assertTrue(original.exists())
         self.assertTrue(dropped.exists())
+
+    def test_drop_from_desktop_moves_item_into_card_library(self):
+        desktop = self.root / "Desktop"
+        desktop.mkdir()
+        desktop_file = desktop / "桌面收纳测试.txt"
+        desktop_file.write_text("desktop item", encoding="utf-8")
+        external = self.new_file("外部文件.txt")
+        card, store, _ = self.make_card([], show=True, desktop_roots=[desktop])
+        mime = QtCore.QMimeData()
+        mime.setUrls([
+            QtCore.QUrl.fromLocalFile(str(desktop_file)),
+            QtCore.QUrl.fromLocalFile(str(external)),
+        ])
+        enter = QtGui.QDragEnterEvent(
+            QtCore.QPoint(10, 10),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        card.dragEnterEvent(enter)
+        self.assertTrue(enter.isAccepted())
+        QTest.qWait(70)
+        drop = QtGui.QDropEvent(
+            QtCore.QPointF(10, 10),
+            Qt.DropAction.CopyAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        card.dropEvent(drop)
+        self.assertTrue(drop.isAccepted())
+
+        self.assertFalse(desktop_file.exists())
+        self.assertTrue(external.exists())
+        self.assertTrue(store.library.is_dir())
+        self.assertEqual(len(store.items), 2)
+        self.assertIn(str(external), store.items)
+        stored = next(path for path in store.items if path != str(external))
+        self.assertTrue(store.is_managed(stored))
+        self.assertTrue(Path(stored).exists())
+        self.assertEqual(Path(stored).read_text(encoding="utf-8"), "desktop item")
+        self.assertEqual(len(card._tiles), 2)
+
+    def test_add_paths_without_drag_keeps_desktop_reference(self):
+        desktop = self.root / "Desktop"
+        desktop.mkdir()
+        picked = desktop / "自己选择的文件.txt"
+        picked.write_text("keep", encoding="utf-8")
+        card, store, _ = self.make_card([], show=True, desktop_roots=[desktop])
+        result = card.add_paths([str(picked)])
+        self.assertEqual(result.moved, [])
+        self.assertTrue(picked.exists())
+        self.assertEqual(store.items, [str(picked)])
+
+    def test_existing_desktop_reference_is_not_auto_moved_on_start(self):
+        desktop = self.root / "Desktop"
+        desktop.mkdir()
+        old_ref = desktop / "之前加入的引用.txt"
+        old_ref.write_text("still here", encoding="utf-8")
+        card, store, _ = self.make_card([old_ref], show=True, desktop_roots=[desktop])
+        self.assertTrue(old_ref.exists())
+        self.assertEqual(store.items, [str(old_ref)])
 
     def test_missing_remove_and_clear_keep_sources(self):
         gone = self.new_file("稍后删除.txt")
