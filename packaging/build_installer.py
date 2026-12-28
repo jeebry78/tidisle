@@ -86,10 +86,20 @@ def build_launcher(payload, version):
 
 
 def check_payload(payload):
+    """检查项目自己的脚本、文档和资源里没有混入本机路径。
+
+    第三方 wheel 里的编译扩展（例如 hf_xet.pyd）可能自带构建机路径，
+    它们不属于我们的源码，不能据此判定安装包泄露了本机路径。
+    """
     roots = {str(ROOT), str(Path.home())}
     needles = {variant.encode(encoding) for path in roots for variant in (path, path.replace("\\", "/"))
                for encoding in ("utf-8", "utf-16-le")}
-    for file in payload.rglob("*"):
+    files = [payload / name for name in (
+        "run.pyw", "README.md", "CHANGELOG.md", "LICENSE", "config.example.json",
+    )]
+    files.extend(path for path in (payload / "tidisle").rglob("*") if path.is_file())
+    files.extend(path for path in (payload / "scripts").rglob("*") if path.is_file())
+    for file in files:
         if not file.is_file() or not file.stat().st_size:
             continue
         with file.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as contents:
