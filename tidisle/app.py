@@ -730,12 +730,16 @@ def main():
             dock.set_fullscreen_hidden(False)
             return
         try:
-            hidden = ctx.windows.foreground_is_fullscreen(int(island.winId()))
+            own = int(island.winId())
+            covered = ctx.windows.foreground_covers_monitor(own)
+            fullscreen_app = covered and ctx.windows.foreground_is_fullscreen(own)
         except Exception:  # noqa: BLE001
-            hidden = False
-        island.set_fullscreen_hidden(hidden)
-        desktop_card.set_fullscreen_hidden(hidden)
-        dock.set_fullscreen_hidden(hidden)
+            covered = fullscreen_app = False
+        # 窗口铺满显示器：桌面卡片和 Dock 避让，灵动岛保留；
+        # 真正的全屏应用（独占全屏 / 演示模式等）才把灵动岛一起隐藏。
+        island.set_fullscreen_hidden(fullscreen_app)
+        desktop_card.set_fullscreen_hidden(covered)
+        dock.set_fullscreen_hidden(covered)
     fs_timer = QtCore.QTimer(app, interval=1000, timeout=check_fullscreen)
 
     # ---------------- 启动 ----------------

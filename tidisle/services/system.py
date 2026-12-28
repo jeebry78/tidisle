@@ -194,6 +194,12 @@ _u32 = ctypes.WinDLL("user32")
 _k32 = ctypes.windll.kernel32
 _dwm = ctypes.windll.dwmapi
 _shell32 = ctypes.windll.shell32
+QUNS_BUSY = 2
+QUNS_RUNNING_D3D_FULL_SCREEN = 3
+QUNS_PRESENTATION_MODE = 4
+QUNS_APP = 7
+# QUNS_BUSY(2) 也会被普通铺满屏幕的无边框窗口、专注助手等触发，不能当成“真正的全屏应用”。
+_QUNS_FULLSCREEN_STATES = {QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE, QUNS_APP}
 
 GWL_STYLE, GWL_EXSTYLE = -16, -20
 WS_VISIBLE = 0x10000000
@@ -275,6 +281,8 @@ _k32.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, ctypes.
 _k32.CloseHandle.argtypes = [W.HANDLE]
 _shell32.ExtractIconExW.argtypes = [W.LPCWSTR, ctypes.c_int, ctypes.POINTER(W.HICON),
                                     ctypes.POINTER(W.HICON), W.UINT]
+_shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+_shell32.SHQueryUserNotificationState.restype = ctypes.c_long
 
 
 class _MONITORINFO(ctypes.Structure):
@@ -299,6 +307,20 @@ def _class(hwnd) -> str:
     buf = ctypes.create_unicode_buffer(256)
     _u32.GetClassNameW(hwnd, buf, 256)
     return buf.value
+
+
+def _is_fullscreen_notification_state(state: int) -> bool:
+    """Windows 是否报告真正的全屏应用在运行；QUNS_BUSY 不算，避免误伤无边框全屏窗口。"""
+    return state in _QUNS_FULLSCREEN_STATES
+
+
+def _shell_fullscreen_active() -> bool:
+    try:
+        state = ctypes.c_int(0)
+        hr = _shell32.SHQueryUserNotificationState(ctypes.byref(state))
+        return hr == 0 and _is_fullscreen_notification_state(state.value)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _pid(hwnd) -> int:
@@ -636,20 +658,26 @@ class WindowService(QtCore.QObject):
         except Exception:  # noqa: BLE001
             return False
 
-    def foreground_is_fullscreen(self, own_hwnd=None) -> bool:
+    def _foreground_window(self, own_hwnd=None):
         try:
             fg = _u32.GetForegroundWindow()
             if not fg or fg == _u32.GetShellWindow():
-                return False
+                return 0
             if own_hwnd and int(fg) == int(own_hwnd):
-                return False
+                return 0
             if _pid(fg) == self._own_pid:
-                return False
+                return 0
             if _class(fg) in _SHELL_CLASSES:
-                return False
-            style = _u32.GetWindowLongPtrW(fg, GWL_STYLE)
-            # 普通的最大化窗口（带标题栏）不算全屏；任务栏自动隐藏时它也会铺满整个显示器
-            if style & WS_MAXIMIZE and (style & WS_CAPTION) == WS_CAPTION:
+                return 0
+            return fg
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def foreground_covers_monitor(self, own_hwnd=None) -> bool:
+        """前台窗口是否铺满其所在显示器（包括无边框全屏窗口）。"""
+        try:
+            fg = self._foreground_window(own_hwnd)
+            if not fg:
                 return False
             r = W.RECT()
             if not _u32.GetWindowRect(fg, ctypes.byref(r)):
@@ -661,6 +689,22 @@ class WindowService(QtCore.QObject):
                 return False
             m = mi.rcMonitor
             return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
+        except Exception:  # noqa: BLE001
+            return False
+
+    def foreground_is_fullscreen(self, own_hwnd=None) -> bool:
+        """前台是否是真正的全屏应用；仅铺满屏幕的无边框窗口不算。
+
+        Windows 对普通铺满窗口也可能返回 QUNS_BUSY，因此这里只认独占 D3D 全屏、
+        演示模式或全屏 Store 应用；桌面卡片/Dock 的“铺满屏幕”规则用
+        foreground_covers_monitor()，灵动岛则用本方法在真正全屏时才隐藏。
+        """
+        try:
+            if not self._foreground_window(own_hwnd):
+                return False
+            if not _shell_fullscreen_active():
+                return False
+            return self.foreground_covers_monitor(own_hwnd)
         except Exception:  # noqa: BLE001
             return False
 

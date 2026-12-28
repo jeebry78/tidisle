@@ -1010,7 +1010,12 @@ class SettingsWindow(QtWidgets.QDialog):
             SettingRow(G.EYE, "展开方式", "长关后双击灵动岛可恢复悬停展开", self.expand_seg),
             SettingRow(G.POINTER, "可穿透", "鼠标穿过灵动岛，右键仍可打开菜单", self.sw_passthrough),
             SettingRow(G.IMAGE, "参与截图", "关闭后灵动岛不会出现在截图和录屏中", self.sw_capture),
-            SettingRow(G.EYE_OFF, "全屏时隐藏", "游戏或全屏视频时自动隐藏", self.sw_fullscreen),
+            SettingRow(
+                G.EYE_OFF,
+                "全屏时隐藏",
+                "铺满屏幕时隐藏桌面卡片和 Dock；全屏应用时连灵动岛一起隐藏",
+                self.sw_fullscreen,
+            ),
             SettingRow(
                 G.MONITOR,
                 "收起时显示极简细边",

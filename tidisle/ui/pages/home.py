@@ -314,6 +314,9 @@ class Action(Hoverable):
 
 
 _icon_provider = None
+_shortcut_shell = None
+_shortcut_sources: dict[tuple[str, int, int], str] = {}
+_shortcut_com_ready = False
 
 
 def file_icon(path: str, size: int = 64) -> QtGui.QPixmap | None:
@@ -325,6 +328,56 @@ def file_icon(path: str, size: int = 64) -> QtGui.QPixmap | None:
     ic = _icon_provider.icon(QtCore.QFileInfo(path))
     pm = ic.pixmap(size, size)
     return None if pm.isNull() else pm
+
+
+def _shortcut_icon_source(path: str) -> str | None:
+    """把 .lnk 解析到目标/自定义图标文件，避免 QFileIconProvider 画出快捷方式箭头。"""
+    if not str(path or "").lower().endswith(".lnk"):
+        return None
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return None
+    key = (os.path.normcase(os.path.abspath(path)), stat.st_mtime_ns, stat.st_size)
+    if key in _shortcut_sources:
+        return _shortcut_sources[key] or None
+    source = ""
+    try:
+        global _shortcut_shell, _shortcut_com_ready
+        if not _shortcut_com_ready:
+            import comtypes
+
+            comtypes.CoInitialize()
+            _shortcut_com_ready = True
+        if _shortcut_shell is None:
+            import comtypes.client
+
+            _shortcut_shell = comtypes.client.CreateObject("WScript.Shell", dynamic=True)
+        shortcut = _shortcut_shell.CreateShortcut(os.path.abspath(path))
+        target = expand(str(shortcut.TargetPath or "").strip())
+        icon_text = str(shortcut.IconLocation or "").strip()
+        icon_path = ""
+        if icon_text:
+            head, sep, tail = icon_text.rpartition(",")
+            if sep and tail.strip().lstrip("-").isdigit():
+                icon_path = expand(head.strip().strip('"'))
+            else:
+                icon_path = expand(icon_text.strip('"'))
+        # 自定义 .ico 优先；其它带图标索引的 exe/dll 直接使用目标程序图标。
+        if icon_path.lower().endswith(".ico") and os.path.isfile(icon_path):
+            source = icon_path
+        elif target and os.path.isfile(target):
+            source = target
+        elif icon_path and os.path.isfile(icon_path):
+            source = icon_path
+        elif target and os.path.isdir(target):
+            source = target
+    except Exception:  # noqa: BLE001
+        source = ""
+    if len(_shortcut_sources) > 256:
+        _shortcut_sources.clear()
+    _shortcut_sources[key] = source
+    return source or None
 
 
 def launcher_pixmap(item: dict, size: int = 64, fallback_path: str = "") -> QtGui.QPixmap | None:
@@ -347,7 +400,14 @@ def launcher_pixmap(item: dict, size: int = 64, fallback_path: str = "") -> QtGu
         return None
     if spec.startswith("appx:"):
         return None
-    return file_icon(expand(spec) or fallback_path, size)
+    target = expand(spec) or fallback_path or expand(str(item.get("path") or ""))
+    if target.lower().endswith(".lnk"):
+        source = _shortcut_icon_source(target)
+        if source:
+            pm = file_icon(source, size)
+            if pm is not None:
+                return pm
+    return file_icon(target, size)
 
 
 _appx_cache: dict[str, str] = {}

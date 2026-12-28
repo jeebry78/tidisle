@@ -54,8 +54,8 @@ def copy_application(payload):
     sources = [ROOT / file for file in (
         "run.pyw", "LICENSE", "README.md", "CHANGELOG.md", "config.example.json",
         "scripts/download_models.py", "tidisle/live/LICENSE-YishengTranslator.txt",
-        "tidisle/assets/tidisle.ico", "tidisle/assets/tidisle-256.png", "tidisle/assets/tidisle.svg",
     )]
+    sources.extend(path for path in (ROOT / "tidisle" / "assets").rglob("*") if path.is_file())
     sources.extend((ROOT / "tidisle").rglob("*.py"))
     for source in sources:
         dest = payload / source.relative_to(ROOT)
