@@ -211,6 +211,34 @@ class DesktopCardUiTests(unittest.TestCase):
             self.assertGreaterEqual(pos, 0.0)
             self.assertLessEqual(pos, 1.0)
 
+    def test_drag_snaps_with_spring_and_squash(self):
+        file = self.new_file("弹簧吸附.txt")
+        card, _, cursor = self.make_card([file], show=True)
+        avail = card._scr.availableGeometry()
+        press = card._pill_global.center().toPoint()
+        end = QtCore.QPoint(avail.left() + 120, avail.top() + avail.height() // 2 + 60)
+        with mock.patch.dict(os.environ, {"TIDISLE_REDUCED_MOTION": "0"}):
+            cursor[0] = press
+            card._drag_press(press)
+            card._drag_move(end)
+            cursor[0] = end
+            card._drag_release()
+            self.assertTrue(card._snapping)
+            self.assertIn("snap", card.locks)
+            saw_squash = False
+            for _ in range(160):
+                QTest.qWait(10)
+                if card._snap_squash > 0.2:
+                    saw_squash = True
+                if not card._snapping:
+                    break
+            self.assertFalse(card._snapping)
+            self.assertTrue(saw_squash)
+            self.assertEqual(card.edge, "left")
+            self.assertEqual(cfg.get("desktop_card.edge"), "left")
+            self.assertAlmostEqual(card._anchor.x(), avail.left() + PILL_W / 2, delta=1.0)
+            self.assertFalse(card.expanded)
+
     def test_drop_adds_references_without_moving_originals(self):
         original = self.new_file("原文件.txt")
         dropped = self.new_file("拖入文件.png")

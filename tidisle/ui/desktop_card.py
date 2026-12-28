@@ -21,7 +21,7 @@ from ..core.config import cfg
 from ..services.desktop_card import CardStore
 from .anim import Spring, clamp, lerp, smooth
 from .glass import Backdrop
-from .motion import Motion
+from .motion import Motion, reduced_motion
 from .theme import G, W, icon_font, theme, ui_font
 from .widgets import Card, Hoverable, IconButton, Label, ScrollArea, Themed, painter
 
@@ -402,6 +402,19 @@ class DesktopCard(QtWidgets.QWidget):
         self._last_drag_pos = QtCore.QPoint(0, 0)
         self._cursor_overridden = False
         self._hover_suppressed = False
+        self._snapping = False
+        self._snap_start_origin = QtCore.QPoint(0, 0)
+        self._snap_final_anchor = QtCore.QPointF()
+        self._snap_edge = "right"
+        self._snap_pos = 0.5
+        self._snap_normal = QtCore.QPointF()
+        self._snap_tangent = QtCore.QPointF()
+        self._snap_D_vec = QtCore.QPointF()
+        self._snap_D_normal = 0.0
+        self._snap_gap: Spring | None = None
+        self._snap_along: Spring | None = None
+        self._snap_squash = 0.0
+        self._snap_content_transform: tuple | None = None
         self._hover_since: float | None = None
         self._out_since: float | None = None
         self._built_signature: tuple | None = None
@@ -567,9 +580,12 @@ class DesktopCard(QtWidgets.QWidget):
         return True
 
     def _on_screen_geometry_changed(self, *args):
-        if not self._window_dragging:
-            self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
-            self._relayout()
+        if self._window_dragging:
+            return
+        if self._snapping:
+            self._cancel_window_drag()
+        self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
+        self._relayout()
 
     def _on_screen_removed(self, screen):
         if screen is not self._scr:
@@ -579,22 +595,13 @@ class DesktopCard(QtWidgets.QWidget):
         self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
         self._relayout()
 
-    def _relayout(self):
-        scr = self._scr
+    def _card_rect_for_anchor(self, anchor: QtCore.QPointF, scr=None):
+        scr = scr or self._scr
         if scr is None:
-            return
+            return QtCore.QRectF(), 0.0, 0.0
         avail = scr.availableGeometry()
         card_w = min(float(CARD_W), float(max(220, avail.width() - 2 * EDGE_MARGIN)))
         card_h = min(float(CARD_H), float(max(220, avail.height() - 2 * EDGE_MARGIN)))
-        self._card_w, self._card_h = card_w, card_h
-        self._anchor = self._clamp_anchor(self._anchor, scr)
-        anchor = self._anchor
-        pill = QtCore.QRectF(
-            anchor.x() - PILL_W / 2.0,
-            anchor.y() - PILL_H / 2.0,
-            PILL_W,
-            PILL_H,
-        )
         card_x = clamp(
             anchor.x() - card_w / 2.0,
             avail.left() + EDGE_MARGIN,
@@ -605,7 +612,22 @@ class DesktopCard(QtWidgets.QWidget):
             avail.top() + EDGE_MARGIN,
             avail.bottom() + 1 - EDGE_MARGIN - card_h,
         )
-        target = QtCore.QRectF(card_x, card_y, card_w, card_h)
+        return QtCore.QRectF(card_x, card_y, card_w, card_h), card_w, card_h
+
+    def _relayout(self):
+        scr = self._scr
+        if scr is None:
+            return
+        self._anchor = self._clamp_anchor(self._anchor, scr)
+        anchor = self._anchor
+        target, card_w, card_h = self._card_rect_for_anchor(anchor, scr)
+        self._card_w, self._card_h = card_w, card_h
+        pill = QtCore.QRectF(
+            anchor.x() - PILL_W / 2.0,
+            anchor.y() - PILL_H / 2.0,
+            PILL_W,
+            PILL_H,
+        )
         union = target.united(pill).adjusted(-SHADOW, -SHADOW, SHADOW, SHADOW).toAlignedRect()
         self._pill_global = QtCore.QRectF(pill)
         self._target_global = QtCore.QRectF(target)
@@ -632,11 +654,6 @@ class DesktopCard(QtWidgets.QWidget):
     def _save_anchor_config(self):
         if self._scr is None:
             return
-        avail = self._scr.availableGeometry()
-        if self.edge in ("left", "right"):
-            pos = (self._anchor.y() - avail.top()) / max(1, avail.height())
-        else:
-            pos = (self._anchor.x() - avail.left()) / max(1, avail.width())
         screens = list(QtGui.QGuiApplication.screens())
         try:
             index = screens.index(self._scr)
@@ -645,7 +662,7 @@ class DesktopCard(QtWidgets.QWidget):
         cfg.set("desktop_card.screen_name", self._scr.name(), save=False)
         cfg.set("desktop_card.screen", index, save=False)
         cfg.set("desktop_card.edge", self.edge, save=False)
-        cfg.set("desktop_card.pos", round(clamp(pos, 0.0, 1.0), 6), save=False)
+        cfg.set("desktop_card.pos", round(clamp(self.pos_frac, 0.0, 1.0), 6), save=False)
         try:
             cfg.save()
         except OSError:
@@ -653,6 +670,7 @@ class DesktopCard(QtWidgets.QWidget):
 
     def reset_position(self):
         """把卡片吸附到当前显示器右侧中央并保存。"""
+        self._cancel_window_drag()
         self.edge = "right"
         self.pos_frac = 0.5
         self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
@@ -756,6 +774,36 @@ class DesktopCard(QtWidgets.QWidget):
             lerp(a.width(), b.width(), p),
             lerp(a.height(), b.height(), p),
         )
+        self._snap_content_transform = None
+        if (
+            self._snapping
+            and self._snap_squash > 0.01
+            and not self.expanded
+            and p < 0.05
+        ):
+            squash = min(22.0, max(0.0, self._snap_squash))
+            edge = self._snap_edge
+            if edge in ("left", "right"):
+                nw = max(rect.width() * 0.68, rect.width() - squash)
+                nh = rect.height() + squash * 0.55
+                x = rect.right() - nw if edge == "right" else rect.left()
+                y = rect.center().y() - nh / 2.0
+                ax = rect.right() if edge == "right" else rect.left()
+                ay = rect.center().y()
+            else:
+                nh = max(rect.height() * 0.55, rect.height() - squash * 0.6)
+                nw = rect.width() + squash * 0.9
+                x = rect.center().x() - nw / 2.0
+                y = rect.bottom() - nh if edge == "bottom" else rect.top()
+                ax = rect.center().x()
+                ay = rect.bottom() if edge == "bottom" else rect.top()
+            self._snap_content_transform = (
+                nw / max(1.0, rect.width()),
+                nh / max(1.0, rect.height()),
+                ax,
+                ay,
+            )
+            rect = QtCore.QRectF(x, y, nw, nh)
         radius = lerp(PILL_H / 2.0, RADIUS, smooth(clamp(p, 0.0, 1.0)))
         radius = min(radius, rect.width() / 2.0, rect.height() / 2.0)
         self._shape_rect = rect
@@ -825,6 +873,12 @@ class DesktopCard(QtWidgets.QWidget):
         p.save()
         p.setOpacity(max(0.0, min(1.0, alpha)))
         p.setClipPath(self.path)
+        transform = self._snap_content_transform
+        if transform is not None:
+            sx, sy, ax, ay = transform
+            p.translate(ax, ay)
+            p.scale(max(0.01, sx), max(0.01, sy))
+            p.translate(-ax, -ay)
         cy = rect.center().y()
         x = rect.left() + 13.0
         p.setFont(icon_font(17))
@@ -876,6 +930,8 @@ class DesktopCard(QtWidgets.QWidget):
         dt = min(0.05, now - self._last)
         self._last = now
         self._progress.step(dt)
+        if self._snapping:
+            self._step_snap(dt)
         self._update_shape()
         ready = self.expanded and not self._content.isVisible() and (
             self._progress.x >= 1.0
@@ -886,8 +942,84 @@ class DesktopCard(QtWidgets.QWidget):
             self._content.show()
             self._content.raise_()
         self.update()
-        if self._progress.rest:
+        if self._progress.rest and not self._snapping:
             self._timer.stop()
+
+    # ------------------------------------------------------------------ 吸附回弹
+    def _start_snap(self, delta: QtCore.QPointF, edge: str, final_anchor: QtCore.QPointF, pos: float):
+        normal_map = {
+            "right": (1.0, 0.0),
+            "left": (-1.0, 0.0),
+            "bottom": (0.0, 1.0),
+            "top": (0.0, -1.0),
+        }
+        nx, ny = normal_map.get(edge, (1.0, 0.0))
+        self._snap_normal = QtCore.QPointF(nx, ny)
+        self._snap_tangent = QtCore.QPointF(-ny, nx)
+        self._snap_D_vec = QtCore.QPointF(delta)
+        self._snap_D_normal = delta.x() * nx + delta.y() * ny
+        along = delta.x() * (-ny) + delta.y() * nx
+        self._snap_edge = edge
+        self._snap_pos = pos
+        self._snap_final_anchor = QtCore.QPointF(final_anchor)
+        self._snap_start_origin = QtCore.QPoint(self.pos())
+        self._snap_squash = 0.0
+        self._snap_content_transform = None
+        self._snap_gap = Spring(self._snap_D_normal, *Motion.CARD_SNAP_GAP_SPRING, eps=0.6)
+        self._snap_along = Spring(along, *Motion.CARD_SNAP_ALONG_SPRING, eps=0.6)
+        self._snap_gap.to(0.0, *Motion.CARD_SNAP_GAP_SPRING)
+        self._snap_along.to(0.0, *Motion.CARD_SNAP_ALONG_SPRING)
+        self._snapping = True
+        self.locks.add("snap")
+        self._hover_suppressed = True
+        self._kick()
+
+    def _step_snap(self, dt: float):
+        if self._snap_gap is None or self._snap_along is None:
+            self._finish_snap_now()
+            return
+        self._snap_gap.step(dt)
+        self._snap_along.step(dt)
+        gap = self._snap_gap.x
+        along = self._snap_along.x
+        if self._snap_D_normal > 0 and gap < 0:
+            gap_disp = 0.0
+            self._snap_squash = min(22.0, -gap)
+        else:
+            gap_disp = gap
+            self._snap_squash = 0.0
+        shift_x = (
+            self._snap_D_vec.x()
+            - self._snap_normal.x() * gap_disp
+            - self._snap_tangent.x() * along
+        )
+        shift_y = (
+            self._snap_D_vec.y()
+            - self._snap_normal.y() * gap_disp
+            - self._snap_tangent.y() * along
+        )
+        origin = self._snap_start_origin + QtCore.QPoint(round(shift_x), round(shift_y))
+        if origin != self.pos():
+            self.move(origin)
+        self._sync_global_rects()
+        self._request_backdrop()
+        if self._snap_gap.rest and self._snap_along.rest:
+            self._finish_snap_now()
+
+    def _finish_snap_now(self):
+        if not self._snapping:
+            return
+        self._snapping = False
+        self._snap_squash = 0.0
+        self._snap_content_transform = None
+        self.locks.discard("snap")
+        self._anchor = QtCore.QPointF(self._snap_final_anchor)
+        self.edge = self._snap_edge
+        self.pos_frac = self._snap_pos
+        self._hover_suppressed = True
+        self._relayout()
+        self.setCursor(Qt.CursorShape.ArrowCursor if self.expanded else Qt.CursorShape.OpenHandCursor)
+        self.update()
 
     @staticmethod
     def _left_button_down() -> bool:
@@ -986,7 +1118,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._win_origin = self.mapToGlobal(QtCore.QPoint(0, 0))
         grect = QtCore.QRect(self._win_origin, self.size()).adjusted(-120, -120, 120, 120)
         need = self.path.boundingRect().translated(QtCore.QPointF(self._win_origin)).toAlignedRect()
-        if self._window_dragging or not self._progress.rest:
+        if self._window_dragging or self._snapping or not self._progress.rest:
             interval = 1.0 / 30.0
         elif self.expanded:
             try:
@@ -1102,7 +1234,7 @@ class DesktopCard(QtWidgets.QWidget):
     def _can_start_window_drag(self, global_pos: QtCore.QPoint) -> bool:
         if self._fs_hidden or not self.enabled():
             return False
-        if self._drag_active or any(lock in self.locks for lock in ("dialog", "menu", "drag")):
+        if self._drag_active or any(lock in self.locks for lock in ("dialog", "menu", "drag", "snap")):
             return False
         local = QtCore.QPointF(self.mapFromGlobal(global_pos))
         return self.path.contains(local)
@@ -1159,12 +1291,30 @@ class DesktopCard(QtWidgets.QWidget):
         if screen is not None:
             self._set_screen(screen)
         candidate = self._target_global.center() if expanded else self._anchor
-        self._anchor, self.edge, self.pos_frac = self._snap_anchor_to_edge(candidate, self._scr)
+        final_anchor, edge, pos = self._snap_anchor_to_edge(candidate, self._scr)
+        self.edge = edge
+        self.pos_frac = pos
         self._window_dragging = False
-        self._relayout()
         self._save_anchor_config()
         self._hover_suppressed = True
         self.setCursor(Qt.CursorShape.ArrowCursor if expanded else Qt.CursorShape.OpenHandCursor)
+        if expanded:
+            final_target, final_w, final_h = self._card_rect_for_anchor(final_anchor, self._scr)
+            size_changed = (
+                abs(final_w - self._card_w) > 0.5 or abs(final_h - self._card_h) > 0.5
+            )
+            current_ref = self._target_global.center()
+            final_ref = final_target.center()
+        else:
+            size_changed = False
+            current_ref = self._anchor
+            final_ref = final_anchor
+        delta = final_ref - current_ref
+        if reduced_motion() or size_changed or (abs(delta.x()) + abs(delta.y())) < 0.75:
+            self._anchor = final_anchor
+            self._relayout()
+            return
+        self._start_snap(delta, edge, final_anchor, pos)
 
     def _drag_release(self):
         if not self._drag_candidate and not self._window_dragging:
@@ -1186,6 +1336,11 @@ class DesktopCard(QtWidgets.QWidget):
         self._window_dragging = False
         self._drag_origin = QtCore.QPoint(0, 0)
         self.locks.discard("window")
+        if self._snapping:
+            self._snapping = False
+            self._snap_squash = 0.0
+            self._snap_content_transform = None
+            self.locks.discard("snap")
         if self._cursor_overridden:
             try:
                 QtWidgets.QApplication.restoreOverrideCursor()
@@ -1217,6 +1372,7 @@ class DesktopCard(QtWidgets.QWidget):
         super().mouseReleaseEvent(e)
 
     def reload_config(self):
+        self._cancel_window_drag()
         chosen = self._pick_initial_screen(self._scr)
         if chosen is not None:
             self._set_screen(chosen)
@@ -1485,6 +1641,8 @@ class DesktopCard(QtWidgets.QWidget):
         if not paths:
             e.ignore()
             return
+        if self._snapping:
+            self._finish_snap_now()
         e.acceptProposedAction()
         self._drag_active = True
         self.locks.add("drag")

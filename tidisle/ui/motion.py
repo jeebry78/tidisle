@@ -41,6 +41,9 @@ class Motion:
     # 桌面卡片：从贴边细条长成/收回收纳卡片，比灵动岛略快，仍保留轻微回弹。
     CARD_ENTER_SPRING = (420.0, 0.84)
     CARD_EXIT_SPRING = (520.0, 0.90)
+    # 桌面小岛松手后的边缘吸附：法向低阻尼撞边回弹，沿边方向轻一些。
+    CARD_SNAP_GAP_SPRING = (300.0, 0.38)
+    CARD_SNAP_ALONG_SPRING = (240.0, 0.74)
 
     ENTER_EASING = QtCore.QEasingCurve.Type.OutCubic
     EXIT_EASING = QtCore.QEasingCurve.Type.InCubic

@@ -976,7 +976,7 @@ class SettingsWindow(QtWidgets.QDialog):
 
         self._add_group(lay, [
             SettingRow(G.FOLDER, "显示桌面卡片", "关闭后桌面上的小岛和卡片都会隐藏", self.sw_card),
-            SettingRow(G.POINTER, "位置", "拖动小岛或标题栏，松手自动吸附到最近的屏幕边缘并保存位置", self.btn_card_reset),
+            SettingRow(G.POINTER, "位置", "拖动小岛或标题栏，松手自动弹性吸附到最近的屏幕边缘并保存位置", self.btn_card_reset),
             SettingRow(G.ADD, "卡片项目", f"也可直接拖到小岛或卡片上；最多保存 {MAX_ITEMS} 项", actions),
         ])
 
