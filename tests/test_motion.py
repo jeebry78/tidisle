@@ -259,7 +259,7 @@ class SettingsMotionTests(unittest.TestCase):
         cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
     def make_window(self):
-        pages = [_PageStub("home", "主页"), _PageStub("stock", "股票")]
+        pages = [_PageStub("home", "主页"), _PageStub("weather", "天气")]
         updater = UpdateService(current_version="1.0.0", can_install=False)
         with mock.patch.dict(cfg.data, island={}, update={}), mock.patch.object(cfg, "save"):
             window = SettingsWindow(
@@ -279,7 +279,7 @@ class SettingsMotionTests(unittest.TestCase):
         window = self.make_window()
         self.assertIsInstance(window._nav_host, _SettingsNav)
         self.assertEqual(window.sw_edge.accessibleName(), "收起时显示极简细边")
-        self.assertEqual(window.page_switches["stock"].accessibleName(), "股票")
+        self.assertEqual(window.page_switches["weather"].accessibleName(), "天气")
         self.assertEqual(window.expand_seg.accessibleName(), "展开方式")
         self.assertEqual(window.btn_check_update.accessibleName(), "检查更新")
 

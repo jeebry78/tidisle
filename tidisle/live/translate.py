@@ -9,25 +9,11 @@ from typing import Callable, Optional
 import httpx
 
 from .http_util import make_client
-from tidisle.services.usage import record_usage
 
 OnDelta = Optional[Callable[[str], None]]
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 MODELS = {"deepseek-flash": "Flash", "deepseek-v4-pro": "Pro"}
-# 高峰价，美元 / 百万 token：(缓存命中输入, 未命中输入, 输出)。非高峰为半价。
-PRICES = {"deepseek-flash": (0.006, 0.30, 1.20), "deepseek-v4-pro": (0.044, 1.32, 3.96)}
-
-
-def usage_cost(model: str, usage: dict) -> float:
-    """按高峰价估算一次请求的费用（美元）。"""
-    hit, miss, out = PRICES.get(model, PRICES["deepseek-flash"])
-    h = int(usage.get("prompt_cache_hit_tokens", 0) or 0)
-    m = int(usage.get("prompt_cache_miss_tokens", 0) or 0)
-    if not h and not m:
-        m = int(usage.get("prompt_tokens", 0) or 0)
-    o = int(usage.get("completion_tokens", 0) or 0)
-    return (h * hit + m * miss + o * out) / 1e6
 
 
 class TranslationCancelled(Exception):
@@ -127,14 +113,12 @@ class Translator:
         self.config = config
         self.last_provider = "deepseek"
         self.last_error = ""
-        self.last_usage: dict = {}
 
     @property
     def model(self) -> str:
         return str(self.config.get("translate.model", "deepseek-flash") or "deepseek-flash")
 
     def translate(self, text: str, context: list[str], on_delta: OnDelta = None, **_ignored) -> str:
-        self.last_usage = {}
         text = (text or "").strip()
         if not text:
             return ""
@@ -149,11 +133,9 @@ class Translator:
             "thinking": {"type": "disabled"},   # 字幕翻译不需要推理：更快、更省
             "max_tokens": 200,
             "stream": True,
-            "stream_options": {"include_usage": True},
         }
         headers = {"Authorization": f"Bearer {key}"}
         parts: list[str] = []
-        usage = None
         try:
             client = _client(base)
             with client.stream("POST", base + "/chat/completions", json=payload, headers=headers,
@@ -169,8 +151,6 @@ class Translator:
                     if data == "[DONE]":
                         break
                     obj = json.loads(data)
-                    if obj.get("usage"):
-                        usage = obj["usage"]
                     choices = obj.get("choices") or []
                     piece = str((choices[0].get("delta") or {}).get("content") or "") if choices else ""
                     if piece:
@@ -182,10 +162,6 @@ class Translator:
         except Exception as e:  # noqa: BLE001
             self.last_error = friendly_error(e)
             raise RuntimeError(self.last_error) from e
-        finally:
-            if usage:
-                self.last_usage = usage
-                record_usage(base, usage)
         out = "".join(parts).strip()
         if not out:
             raise RuntimeError("DeepSeek 未返回译文")

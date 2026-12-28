@@ -501,7 +501,7 @@ class Pipeline(QtCore.QThread):
             self._failed_translations.pop(sid, None)
         self.sig_final_zh.emit(sid, out)
         self.sig_translate_info.emit({"provider": "deepseek", "seconds": round(time.monotonic() - t0, 1),
-                                      "sid": sid, "usage": translator.last_usage})
+                                      "sid": sid})
 
     def _maybe_live_translate(self, now: float) -> None:
         if not self.cfg.get("translate.live", True) or not self.cfg.get("translate.enabled", True):
@@ -567,7 +567,7 @@ class Pipeline(QtCore.QThread):
             if out and out.count("*") < 4 and "＊＊" not in out:
                 self.sig_live_zh.emit(sid, out)
                 self.sig_translate_info.emit({"provider": "deepseek", "seconds": round(time.monotonic() - t0, 1),
-                                              "live": True, "usage": translator.last_usage})
+                                              "live": True})
         except TranslationCancelled:
             pass
         except Exception:

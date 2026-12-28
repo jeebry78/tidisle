@@ -21,7 +21,7 @@ DEFAULTS: dict = {
         "pos": 0.5,                 # 沿边位置 0..1
         "screen": 0,
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
-        "hidden_pages": [],         # 隐藏的导航页；关闭股票页也会停止行情和提醒
+        "hidden_pages": [],         # 隐藏的导航页
         "theme": "auto",            # auto / light / dark
         "hide_fullscreen": False,      # True = 前台全屏（游戏/视频）时隐藏灵动岛
         "hover_expand_ms": 120,
@@ -67,13 +67,6 @@ DEFAULTS: dict = {
             "wechat": "",      # 例：C:/Program Files/Tencent/Weixin/Weixin.exe
             "mail": "",        # 例：C:/Program Files/Mozilla Thunderbird/thunderbird.exe
         },
-    },
-    "stocks": {
-        # 自选（腾讯财经代码：sh/sz/bj + 6 位，hk + 5 位，us + 代码）；也可在股票页点 + 搜索添加、右键删除
-        "watchlist": ["sh000001", "sz399001", "sz399006", "hk00700", "usAAPL", "usNVDA", "usQQQ"],
-        "interval": 5,
-        "pct_alert": 3.0,            # 涨跌幅绝对值超过它时提醒（每只每天每个方向一次）
-        "alerts": {},                # {"sh688256": {"above": 1500, "below": 1200}}
     },
     "weather": {
         "api_key": "",         # 留空 = 使用 Open-Meteo（免费、无需 Key）；填 OpenWeather Key 则改用 OpenWeather
@@ -141,7 +134,7 @@ DEFAULTS: dict = {
 def _merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("alerts",):
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _merge(out[k], v)
         else:
             out[k] = v
@@ -168,6 +161,17 @@ class Config(QtCore.QObject):
                 user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             except Exception as e:  # noqa: BLE001
                 print("config.json 解析失败，使用默认值：", e)
+        if isinstance(user, dict):
+            # 已移除的功能：清理旧配置里残留的股票设置和无效页面 id。
+            user.pop("stocks", None)
+            island = user.get("island")
+            if isinstance(island, dict):
+                hidden = island.get("hidden_pages")
+                if isinstance(hidden, list):
+                    island["hidden_pages"] = [k for k in hidden if k not in ("stock", "usage")]
+                for key in ("last_tab", "default_tab"):
+                    if island.get(key) in ("stock", "usage"):
+                        island[key] = "home"
         with self._lock:
             self.data = _merge(DEFAULTS, user)
         if not CONFIG_PATH.exists():

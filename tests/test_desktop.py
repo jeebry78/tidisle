@@ -20,7 +20,7 @@ class DesktopTests(unittest.TestCase):
 
     def make_island(self):
         pages = []
-        for key in ("home", "stock", "weather", "trans"):
+        for key in ("home", "news", "weather", "trans"):
             page = Page()
             page.key = page.title = key
             pages.append(page)
@@ -30,26 +30,26 @@ class DesktopTests(unittest.TestCase):
         return island
 
     def test_filtered_navigation_selects_the_matching_stack_widget(self):
-        cfg.set("island.last_tab", "stock")
-        cfg.set("island.hidden_pages", ["stock"])
+        cfg.set("island.last_tab", "news")
+        cfg.set("island.hidden_pages", ["news"])
         island = self.make_island()
         self.assertEqual(island.nav.keys(), ["home", "weather", "trans"])
         self.assertEqual(island.stack.currentWidget().key, "home")
 
         island.nav.set_current("trans", emit=True)
         self.assertEqual(island.stack.currentWidget().key, "trans")
-        island.toggle("stock")
+        island.toggle("news")
         self.assertFalse(island.expanded)
         self.assertEqual(island.stack.currentWidget().key, "trans")
 
-        cfg.set("island.hidden_pages", ["stock", "trans"])
+        cfg.set("island.hidden_pages", ["news", "trans"])
         island.refresh_pages()
         self.assertEqual(island.nav.current(), "home")
         self.assertEqual(island.stack.currentWidget().key, "home")
         cfg.set("island.hidden_pages", [])
         island.refresh_pages()
-        island.nav.set_current("stock", emit=True)
-        self.assertEqual(island.stack.currentWidget().key, "stock")
+        island.nav.set_current("news", emit=True)
+        self.assertEqual(island.stack.currentWidget().key, "news")
 
     def test_drag_to_left_monitor_and_restore_after_display_reorder(self):
         island = self.make_island()

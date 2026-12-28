@@ -919,7 +919,7 @@ class SettingsWindow(QtWidgets.QDialog):
         lay.addStretch(1)
 
     def _build_pages_page(self):
-        area, lay = self._make_page("页面显示", "选择显示在顶部导航栏中的页面。取消股票页也会停止行情刷新和提醒。")
+        area, lay = self._make_page("页面显示", "选择显示在顶部导航栏中的页面。")
         rows: list[SettingRow] = []
         for page in self.pages:
             if page.key == "home":
