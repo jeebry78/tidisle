@@ -143,6 +143,26 @@ class DockTests(unittest.TestCase):
         self.addCleanup(window._nav_host._t.stop)
         return window
 
+    @staticmethod
+    def mouse_event(kind, point: QtCore.QPoint, button, buttons):
+        pos = QtCore.QPointF(point)
+        return QtGui.QMouseEvent(
+            kind, pos, pos, button, buttons, Qt.KeyboardModifier.NoModifier
+        )
+
+    def add_managed_dock_item(self, name: str = "managed.lnk"):
+        library = self.root / "dock_items"
+        library.mkdir(exist_ok=True)
+        desktop = self.root / "Desktop"
+        desktop.mkdir(exist_ok=True)
+        managed = library / name
+        managed.write_bytes(b"fixture shortcut")
+        cfg.data["launcher"].append({
+            "name": Path(name).stem,
+            "path": str(managed).replace("\\", "/"),
+        })
+        return library, desktop, managed
+
     def test_always_mode_shows_dock_and_hover_magnifies(self):
         dock, opened, cursor = self.make_dock(
             auto_hide=False, running_fn=lambda: {"alpha.exe"}
@@ -410,6 +430,141 @@ class DockTests(unittest.TestCase):
         self.assertEqual(len(result.failed), 1)
         self.assertTrue(source.exists())
         self.assertEqual(len(cfg.get("launcher")), 3)
+
+    def test_returning_dock_library_item_to_desktop_removes_pin(self):
+        library, desktop, managed = self.add_managed_dock_item()
+        self.assertTrue(launcher.is_dock_library_item(str(managed), library_dir=library))
+        self.assertFalse(
+            launcher.is_dock_library_item(self.apps[0]["path"], library_dir=library)
+        )
+        result = launcher.return_to_desktop(
+            str(managed), desktop_root=desktop, library_dir=library
+        )
+        self.assertEqual(result, desktop / "managed.lnk")
+        self.assertTrue(result.is_file())
+        self.assertFalse(managed.exists())
+        self.assertEqual(len(cfg.get("launcher")), 3)
+        self.assertFalse(any(item["name"] == "managed" for item in cfg.get("launcher")))
+
+    def test_returning_to_desktop_does_not_overwrite_same_named_file(self):
+        library, desktop, managed = self.add_managed_dock_item()
+        existing = desktop / "managed.lnk"
+        existing.write_bytes(b"existing desktop shortcut")
+        result = launcher.return_to_desktop(
+            str(managed), desktop_root=desktop, library_dir=library
+        )
+        self.assertEqual(result, desktop / "managed (2).lnk")
+        self.assertEqual(existing.read_bytes(), b"existing desktop shortcut")
+        self.assertFalse(managed.exists())
+
+    def test_return_to_desktop_rolls_back_when_config_save_fails(self):
+        library, desktop, managed = self.add_managed_dock_item()
+        with mock.patch.object(cfg, "set", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                launcher.return_to_desktop(
+                    str(managed), desktop_root=desktop, library_dir=library
+                )
+        self.assertTrue(managed.is_file())
+        self.assertFalse((desktop / "managed.lnk").exists())
+        self.assertEqual(len(cfg.get("launcher")), 4)
+
+    def test_dragging_managed_dock_icon_back_to_desktop_moves_file_and_unpins(self):
+        library, desktop, managed = self.add_managed_dock_item()
+        dock, _, _ = self.make_dock(auto_hide=False)
+        dock._poll.stop()
+        index = len(dock._entries) - 1
+        self.assertEqual(dock._entries[index].name, "managed")
+        start = dock._icon_center_global(index).toPoint()
+        end = start + QtCore.QPoint(0, -260)
+        changed, notices = [], []
+        dock.launcher_changed.connect(lambda: changed.append(True))
+        dock.notice.connect(notices.append)
+        press = self.mouse_event(
+            QtCore.QEvent.Type.MouseButtonPress,
+            start,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+        )
+        move = self.mouse_event(
+            QtCore.QEvent.Type.MouseMove,
+            end,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+        )
+        release = self.mouse_event(
+            QtCore.QEvent.Type.MouseButtonRelease,
+            end,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+        )
+        with mock.patch.object(launcher, "DOCK_LIBRARY_DIR", library), \
+                mock.patch.object(
+                    launcher, "system_desktop_roots", return_value=[str(desktop)]
+                ), \
+                mock.patch("tidisle.ui.dock.point_on_desktop", return_value=True):
+            dock.mousePressEvent(press)
+            self.assertEqual(dock._press_i, index)
+            dock.mouseMoveEvent(move)
+            self.assertEqual(dock._drag_i, index)
+            self.assertIsNotNone(dock._drag_ghost)
+            dock.mouseReleaseEvent(release)
+        self.app.processEvents()
+        self.assertIsNone(dock._drag_ghost)
+        self.assertFalse(managed.exists())
+        self.assertTrue((desktop / "managed.lnk").is_file())
+        self.assertEqual(len(cfg.get("launcher")), 3)
+        self.assertEqual(len(dock._entries), 3)
+        self.assertEqual(changed, [True])
+        self.assertIn("放回桌面", notices[-1])
+
+    def test_dragging_managed_icon_not_over_desktop_cancels(self):
+        library, desktop, managed = self.add_managed_dock_item()
+        dock, _, _ = self.make_dock(auto_hide=False)
+        dock._poll.stop()
+        index = len(dock._entries) - 1
+        start = dock._icon_center_global(index).toPoint()
+        end = start + QtCore.QPoint(0, -260)
+        notices = []
+        dock.notice.connect(notices.append)
+        with mock.patch.object(launcher, "DOCK_LIBRARY_DIR", library), \
+                mock.patch("tidisle.ui.dock.point_on_desktop", return_value=False):
+            dock.mousePressEvent(self.mouse_event(
+                QtCore.QEvent.Type.MouseButtonPress,
+                start,
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+            ))
+            dock.mouseMoveEvent(self.mouse_event(
+                QtCore.QEvent.Type.MouseMove,
+                end,
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+            ))
+            dock.mouseReleaseEvent(self.mouse_event(
+                QtCore.QEvent.Type.MouseButtonRelease,
+                end,
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+            ))
+        self.app.processEvents()
+        self.assertIsNone(dock._drag_ghost)
+        self.assertTrue(managed.is_file())
+        self.assertFalse((desktop / "managed.lnk").exists())
+        self.assertEqual(len(cfg.get("launcher")), 4)
+        self.assertEqual(len(dock._entries), 4)
+        self.assertIn("拖到桌面", notices[-1])
+
+    def test_non_library_dock_icon_cannot_be_dragged_out(self):
+        dock, _, _ = self.make_dock(auto_hide=False)
+        dock._poll.stop()
+        notices = []
+        dock.notice.connect(notices.append)
+        with mock.patch.object(launcher, "DOCK_LIBRARY_DIR", self.root / "dock_items"):
+            dock._begin_drag_out(0, QtCore.QPoint(10, 10))
+        self.assertEqual(dock._drag_i, -2)
+        self.assertIsNone(dock._drag_ghost)
+        self.assertEqual(len(cfg.get("launcher")), 3)
+        self.assertIn("只有从桌面移入", notices[-1])
 
     def test_dragging_non_app_file_to_dock_is_ignored(self):
         dock, _, _ = self.make_dock(auto_hide=False)

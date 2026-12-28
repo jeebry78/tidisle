@@ -123,6 +123,20 @@ def _class_name(hwnd) -> str:
     return buf.value
 
 
+def point_on_desktop(screen_x: int, screen_y: int) -> bool:
+    """屏幕坐标是否位于桌面背景（包括桌面图标区域）上。"""
+    if _u is None:
+        return False
+    try:
+        hit = _u.WindowFromPoint(wintypes.POINT(int(screen_x), int(screen_y)))
+        if not hit:
+            return False
+        root = _u.GetAncestor(hit, GA_ROOT) or hit
+        return _class_name(root) in ("Progman", "WorkerW")
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class DesktopIconsService(QtCore.QObject):
     """双击桌面空白处切换桌面图标显示。"""
 

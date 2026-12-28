@@ -121,13 +121,13 @@ def add_paths(paths: Iterable, *, allow_any: bool = False) -> int:
     return added
 
 
-def _unique_library_target(library: Path, name: str) -> Path:
-    library.mkdir(parents=True, exist_ok=True)
+def _unique_target(directory: Path, name: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
     stem, suffix = os.path.splitext(name)
-    target = library / name
+    target = directory / name
     index = 2
     while target.exists():
-        target = library / f"{stem} ({index}){suffix}"
+        target = directory / f"{stem} ({index}){suffix}"
         index += 1
         if index > 100_000:
             raise OSError(f"无法为 {name} 生成唯一的收纳文件名")
@@ -173,7 +173,7 @@ def pin_dropped(
             if path_is_on_desktop(str(source), roots):
                 name = display_name(str(source))
                 try:
-                    target = _unique_library_target(library, source.name)
+                    target = _unique_target(library, source.name)
                     _move_path(source, target)
                 except OSError as exc:
                     result.failed.append((str(source), str(exc)))
@@ -214,6 +214,71 @@ def pin_dropped(
                 pass
         raise
     return result
+
+
+def is_dock_library_item(value, *, library_dir=None) -> bool:
+    """是否为 Dock 收纳目录里的应用文件；只有这些项目支持拖回桌面。"""
+    text = expand(str(value or "")).strip()
+    if not text or text.lower().startswith("shell:"):
+        return False
+    try:
+        library = Path(library_dir) if library_dir is not None else DOCK_LIBRARY_DIR
+        source = os.path.normpath(os.path.abspath(text))
+        folder = os.path.normpath(os.path.abspath(str(library)))
+        if path_key(os.path.dirname(source)) != path_key(folder):
+            return False
+        return os.path.isfile(source)
+    except (OSError, ValueError):
+        return False
+
+
+def return_to_desktop(
+    value,
+    *,
+    desktop_root=None,
+    library_dir=None,
+) -> Path:
+    """把从 Dock 收纳目录拖出的应用移回桌面，并从 launcher 中移除。
+
+    仅处理位于 Dock 收纳目录内的文件；目标桌面已有同名项目时自动生成新名字，
+    不会覆盖旧文件。移动失败或配置写入失败时保持原状（文件仍在收纳目录且
+    固定项保留）。
+    """
+    library = Path(library_dir) if library_dir is not None else DOCK_LIBRARY_DIR
+    text = expand(str(value or "")).strip()
+    if not text or not is_dock_library_item(text, library_dir=library):
+        raise OSError("这个固定项不在 Dock 收纳目录中")
+    source = Path(os.path.normpath(os.path.abspath(text)))
+    if desktop_root is not None:
+        root = Path(expand(str(desktop_root)))
+    else:
+        candidates = [Path(item) for item in system_desktop_roots() if str(item or "").strip()]
+        root = next((item for item in candidates if item.is_dir()), None)
+        if root is None:
+            raise OSError("找不到桌面目录")
+    if not root.is_dir():
+        raise OSError(f"桌面目录不存在：{root}")
+    target = _unique_target(root, source.name)
+    _move_path(source, target)
+    key = path_key(str(source))
+    raw = cfg.get("launcher") or []
+    raw = list(raw) if isinstance(raw, list) else []
+    kept = [
+        item for item in raw
+        if not (isinstance(item, dict) and path_key(item.get("path")) == key)
+    ]
+    try:
+        if len(kept) != len(raw):
+            cfg.set("launcher", kept)
+    except BaseException:
+        # 配置没能保存时把文件放回收纳目录，避免图标消失但 Dock 还留着失效项。
+        try:
+            if target.exists() and not source.exists():
+                _move_path(target, source)
+        except OSError:
+            pass
+        raise
+    return target
 
 
 def remove_at(index: int) -> bool:

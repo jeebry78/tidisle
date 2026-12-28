@@ -17,6 +17,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.config import cfg, expand
 from ..services import launcher
+from ..services.desktop_icons import point_on_desktop
 from .anim import Spring, clamp
 from .glass import Backdrop
 from .motion import Motion
@@ -94,8 +95,51 @@ def _default_open(item: dict):
     launch(expand(item.get("path", "")), list(args))
 
 
+class _DragGhost(QtWidgets.QWidget):
+    """从 Dock 拖回桌面时跟随指针的小图标。"""
+
+    def __init__(self, pixmap: QtGui.QPixmap | None, name: str):
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.NoDropShadowWindowHint
+            | Qt.WindowType.WindowTransparentForInput
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
+        )
+        self.pixmap = pixmap
+        self.name = name
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setFixedSize(78, 78)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+        r = QtCore.QRectF(self.rect()).adjusted(8, 8, -8, -8)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor(0, 0, 0, 55))
+        p.drawRoundedRect(r.translated(0, 3), 18, 18)
+        p.setBrush(QtGui.QColor(32, 33, 38, 215))
+        p.drawRoundedRect(r, 18, 18)
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 52), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r, 18, 18)
+        inner = r.adjusted(11, 11, -11, -11)
+        if self.pixmap is not None and not self.pixmap.isNull():
+            p.drawPixmap(inner.toRect(), self.pixmap)
+        else:
+            p.setPen(QtGui.QColor(255, 255, 255, 235))
+            p.setFont(ui_font(22.0, W.Bold))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, (self.name or "?")[:1])
+        p.end()
+
+
 class Dock(QtWidgets.QWidget):
-    """屏幕底部居中的液态玻璃快捷栏。"""
+    """屏幕底部居中的液态玻璃快捷栏；支持拖入固定、拖回桌面和悬停放大。"""
 
     settings_requested = QtCore.Signal()
     items_changed = QtCore.Signal(int)
@@ -121,7 +165,7 @@ class Dock(QtWidgets.QWidget):
         )
         self.setWindowTitle("Tidisle 底部 Dock")
         self.setAccessibleName("底部 Dock")
-        self.setAccessibleDescription("桌面底部的液态玻璃快捷栏，悬停放大图标，点击启动应用")
+        self.setAccessibleDescription("桌面底部的液态玻璃快捷栏，悬停放大图标，点击启动应用，可拖回桌面")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
@@ -139,6 +183,9 @@ class Dock(QtWidgets.QWidget):
         self._hover_i = -1
         self._press_i = -1
         self._mouse_down = False
+        self._drag_i = -1
+        self._drag_ghost: _DragGhost | None = None
+        self._press_global = QtCore.QPoint()
         self._press = Spring(0.0, 600.0, 0.62, 0.004)
         show_now = not self.auto_hide()
         self._reveal = Spring(
@@ -251,6 +298,7 @@ class Dock(QtWidgets.QWidget):
         return [item for item in raw if isinstance(item, dict) and str(item.get("path") or "").strip()]
 
     def _rebuild_entries(self):
+        self._abort_drag_out()
         self._set_hover(-1)
         self._entries = []
         self._mag = []
@@ -406,8 +454,10 @@ class Dock(QtWidgets.QWidget):
         self._mouse_down = False
         self._press_i = -1
         self._press.snap(0.0)
+        self._abort_drag_out()
 
     def closeEvent(self, e):
+        self._abort_drag_out()
         for timer in (self._anim, self._poll, self._bd_timer):
             timer.stop()
         self.backdrop.stop()
@@ -541,9 +591,12 @@ class Dock(QtWidgets.QWidget):
             self._set_hover(-1)
         if self._reveal.target >= 0.5:
             self._refresh_running()
-        self.setCursor(
-            Qt.CursorShape.PointingHandCursor if self._hover_i >= 0 else Qt.CursorShape.ArrowCursor
-        )
+        if self._drag_i >= 0:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            self.setCursor(
+                Qt.CursorShape.PointingHandCursor if self._hover_i >= 0 else Qt.CursorShape.ArrowCursor
+            )
 
     # ------------------------------------------------------------------ 交互
     def _activate(self, index: int):
@@ -559,6 +612,74 @@ class Dock(QtWidgets.QWidget):
 
             traceback.print_exc()
 
+    # ------------------------------------------------------------------ 拖回桌面
+    def _discard_drag_ghost(self):
+        ghost = self._drag_ghost
+        self._drag_ghost = None
+        if ghost is not None:
+            ghost.hide()
+            ghost.deleteLater()
+
+    def _abort_drag_out(self):
+        self._drag_i = -1
+        self._discard_drag_ghost()
+
+    def _move_drag_ghost(self, gp: QtCore.QPoint):
+        ghost = self._drag_ghost
+        if ghost is None:
+            return
+        x = gp.x() - ghost.width() // 2
+        y = gp.y() - ghost.height() - 4
+        scr = QtGui.QGuiApplication.screenAt(gp) or self._scr
+        if scr is not None:
+            avail = scr.availableGeometry()
+            x = max(avail.left(), min(x, avail.right() - ghost.width() + 1))
+            y = max(avail.top(), min(y, avail.bottom() - ghost.height() + 1))
+        ghost.move(int(x), int(y))
+
+    def _begin_drag_out(self, index: int, gp: QtCore.QPoint):
+        if self._drag_i != -1 or not (0 <= index < len(self._entries)):
+            return
+        entry = self._entries[index]
+        if not launcher.is_dock_library_item(entry.path):
+            self._drag_i = -2          # 标记已越过阈值但不可拖出，避免重复检查
+            self.notice.emit("只有从桌面移入 Dock 的应用可以拖回桌面")
+            return
+        self._drag_i = index
+        self._set_hover(-1)
+        self._discard_drag_ghost()
+        ghost = _DragGhost(entry.icon, entry.name)
+        self._drag_ghost = ghost
+        self._move_drag_ghost(gp)
+        ghost.show()
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self._kick()
+
+    def _finish_drag_out(self, gp: QtCore.QPoint):
+        index = self._drag_i
+        self._drag_i = -1
+        self._press_i = -1
+        self._mouse_down = False
+        self._discard_drag_ghost()
+        self._press.to(0.0, *Motion.PRESS_SPRING[:2])
+        self._kick()
+        self._poll_cursor()
+        if not (0 <= index < len(self._entries)):
+            return
+        entry = self._entries[index]
+        if not point_on_desktop(gp.x(), gp.y()):
+            self.notice.emit("拖到桌面松手即可放回桌面")
+            return
+        try:
+            launcher.return_to_desktop(entry.path)
+        except Exception:  # noqa: BLE001
+            self.notice.emit(f"未能移回桌面：{entry.name}")
+            return
+        self.reload_config()
+        self.launcher_changed.emit()
+        self.notice.emit(f"已将 {entry.name} 放回桌面")
+        self._kick()
+
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
             self._poll_cursor()
@@ -568,6 +689,7 @@ class Dock(QtWidgets.QWidget):
                 if index >= 0:
                     self._mouse_down = True
                     self._press_i = index
+                    self._press_global = gp
                     self._press.to(1.0, *Motion.PRESS_SPRING[:2])
                     self._kick()
                     e.accept()
@@ -575,14 +697,29 @@ class Dock(QtWidgets.QWidget):
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
+        gp = e.globalPosition().toPoint()
+        if self._mouse_down and self._press_i >= 0 and self._drag_i == -1:
+            if (gp - self._press_global).manhattanLength() >= QtWidgets.QApplication.startDragDistance():
+                self._begin_drag_out(self._press_i, gp)
+        if self._drag_i >= 0:
+            self._move_drag_ghost(gp)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            e.accept()
+            return
         self._poll_cursor()
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
+        gp = e.globalPosition().toPoint()
+        if e.button() == Qt.MouseButton.LeftButton and self._drag_i >= 0:
+            self._finish_drag_out(gp)
+            e.accept()
+            return
         if e.button() == Qt.MouseButton.LeftButton and self._press_i >= 0:
-            index = self._hover_index_at(e.globalPosition().toPoint())
+            index = self._hover_index_at(gp)
             pressed = self._press_i
             self._press_i = -1
+            self._drag_i = -1
             self._mouse_down = False
             self._press.to(0.0, *Motion.PRESS_SPRING[:2])
             self._kick()
