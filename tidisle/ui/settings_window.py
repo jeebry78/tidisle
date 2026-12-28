@@ -12,13 +12,14 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.changelog import find_changelog, load_changelog, plain_changes, release_changes
-from ..core.config import CONFIG_PATH, DATA_DIR, cfg
+from ..core.config import CONFIG_PATH, DATA_DIR, cfg, expand
 from ..services.desktop_card import CardStore, MAX_ITEMS
 from ..services.updater import RELEASES_URL, UPDATE_OWNER, UPDATE_REPO, UpdateService
 from .anim import Spring, clamp
 from .branding import app_icon
 from .glass import Backdrop
 from .motion import Motion, play_window_entrance, reduced_motion
+from .pages.home import file_icon
 from .theme import G, THEME_NAMES, W, icon_font, theme, ui_font
 from .widgets import (
     Card,
@@ -605,6 +606,63 @@ class SettingRow(QtWidgets.QWidget, Themed):
         self._hook_theme()
 
 
+class _DockAppIcon(QtWidgets.QWidget, Themed):
+    """固定应用列表里的小图标；没有图标时显示名称首字。"""
+
+    def __init__(self, path: str, name: str, parent=None):
+        super().__init__(parent)
+        self.name = name
+        self.pm = file_icon(path, 64)
+        self.setFixedSize(34, 34)
+        self._hook_theme()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self.pm is not None:
+            p.drawPixmap(r.toRect(), self.pm)
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.card(1.0))
+            p.drawRoundedRect(r, 8, 8)
+            p.setFont(ui_font(14, W.Bold))
+            p.setPen(theme.text(0.82))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, (self.name or "?")[:1])
+        p.end()
+
+
+class _DockAppRow(QtWidgets.QWidget):
+    """固定应用管理行：图标 + 名称/路径 + 移除。"""
+
+    removed = QtCore.Signal(int)
+
+    def __init__(self, item: dict, index: int, parent=None):
+        super().__init__(parent)
+        path = expand(str(item.get("path") or ""))
+        name = str(
+            item.get("name")
+            or os.path.splitext(os.path.basename(os.path.normpath(path)))[0]
+            or "应用"
+        )
+        self.setFixedHeight(52)
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 2, 0, 2)
+        lay.setSpacing(10)
+        lay.addWidget(_DockAppIcon(path, name, self), 0, Qt.AlignmentFlag.AlignVCenter)
+        texts = QtWidgets.QVBoxLayout()
+        texts.setContentsMargins(0, 0, 0, 0)
+        texts.setSpacing(1)
+        texts.addWidget(Label(name, 12.5, W.DemiBold))
+        path_label = Label(path, 10.5, W.Normal, level=3)
+        path_label.setToolTip(path)
+        texts.addWidget(path_label)
+        lay.addLayout(texts, 1)
+        remove = IconButton(G.CLOSE, 28, 12, f"移除 {name}", self)
+        remove.setAccessibleName(f"移除 {name}")
+        remove.clicked.connect(lambda _=False, i=index: self.removed.emit(i))
+        lay.addWidget(remove, 0, Qt.AlignmentFlag.AlignVCenter)
+
+
 class _TitleBar(QtWidgets.QWidget):
     def __init__(self, window: "SettingsWindow"):
         super().__init__(window)
@@ -664,6 +722,7 @@ class SettingsWindow(QtWidgets.QDialog):
         updater: UpdateService,
         desktop_card=None,
         dock=None,
+        on_launcher_changed=None,
         start_page: str | None = None,
         parent=None,
     ):
@@ -677,6 +736,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self.updater = updater
         self.desktop_card = desktop_card
         self.dock = dock
+        self._launcher_changed = on_launcher_changed
         self._fallback_card_store: CardStore | None = None
         self._changelog = load_changelog()
         self._changelog_signature: tuple | None = None
@@ -1010,13 +1070,16 @@ class SettingsWindow(QtWidgets.QDialog):
     def _build_dock_page(self):
         area, lay = self._make_page(
             "底部 Dock",
-            "桌面底部居中的液态玻璃快捷栏；固定应用沿用主页的应用启动器。",
+            "桌面底部居中的液态玻璃快捷栏；固定应用可在下面增删，主页启动器会同步更新。",
         )
         self.sw_dock = Switch(bool(self._dock_enabled()))
         self.sw_dock.toggled.connect(self._on_dock_enabled)
         self.dock_mode_seg = _SegmentedField(["自动隐藏", "常驻显示"], height=30)
         self.dock_mode_seg.setFixedWidth(230)
         self.dock_mode_seg.changed.connect(self._on_dock_mode_changed)
+        self.btn_dock_add = PillButton("添加应用…", G.ADD, parent=self, height=30)
+        self.btn_dock_add.setAccessibleName("添加固定应用")
+        self.btn_dock_add.clicked.connect(self._pick_dock_apps)
         self._add_group(lay, [
             SettingRow(
                 G.MONITOR,
@@ -1030,6 +1093,12 @@ class SettingsWindow(QtWidgets.QDialog):
                 "自动隐藏：鼠标靠近屏幕底部居中区域时滑出，移开自动收回",
                 self.dock_mode_seg,
             ),
+            SettingRow(
+                G.APPS,
+                "固定应用",
+                "选择程序或快捷方式；添加或移除后主页启动器与 Dock 同步更新",
+                self.btn_dock_add,
+            ),
         ])
         info = Card(radius=16, alpha=0.9)
         ilay = QtWidgets.QVBoxLayout(info)
@@ -1037,9 +1106,12 @@ class SettingsWindow(QtWidgets.QDialog):
         ilay.setSpacing(4)
         self.dock_app_count_label = Label("", 13.5, W.DemiBold)
         ilay.addWidget(self.dock_app_count_label)
+        self._dock_apps_lay = QtWidgets.QVBoxLayout()
+        self._dock_apps_lay.setContentsMargins(0, 4, 0, 4)
+        self._dock_apps_lay.setSpacing(2)
+        ilay.addLayout(self._dock_apps_lay)
         ilay.addWidget(_WrappedLabel(
-            "固定应用在 config.json 的 launcher 中增删；悬停图标会放大，点击可启动应用或切到已打开的窗口，"
-            "正在运行的应用下方会显示指示点。",
+            "悬停图标会放大，点击可启动应用或切到已打开的窗口，正在运行的应用下方会显示指示点。",
             11.5,
             level=2,
         ))
@@ -1250,24 +1322,132 @@ class SettingsWindow(QtWidgets.QDialog):
         return bool(cfg.get("dock.auto_hide", True))
 
     @staticmethod
-    def _launcher_count() -> int:
+    def _launcher_items() -> list[dict]:
         raw = cfg.get("launcher") or []
         if not isinstance(raw, list):
-            return 0
-        return sum(
-            1 for item in raw
+            return []
+        return [
+            item for item in raw
             if isinstance(item, dict) and str(item.get("path") or "").strip()
-        )
+        ]
+
+    @staticmethod
+    def _launcher_path_key(value) -> str | None:
+        text = expand(str(value or "")).strip()
+        if not text:
+            return None
+        return os.path.normcase(os.path.normpath(os.path.abspath(text)))
+
+    def _rebuild_dock_app_list(self):
+        if not hasattr(self, "_dock_apps_lay"):
+            return
+        while self._dock_apps_lay.count():
+            item = self._dock_apps_lay.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        items = self._launcher_items()
+        if not items:
+            self._dock_apps_lay.addWidget(
+                Label(
+                    "还没有固定应用，点击上方「添加应用…」选择程序或快捷方式",
+                    11.5,
+                    W.Normal,
+                    level=3,
+                )
+            )
+            return
+        for index, item in enumerate(items):
+            row = _DockAppRow(item, index, self)
+            row.removed.connect(self._remove_dock_app)
+            self._dock_apps_lay.addWidget(row)
 
     def _sync_dock_ui(self):
         if not hasattr(self, "sw_dock"):
             return
         self._set_switch(self.sw_dock, self._dock_enabled())
         self.dock_mode_seg.set_index(0 if self._dock_auto_hide() else 1)
-        count = self._launcher_count()
+        count = len(self._launcher_items())
         text = f"{count} 个固定应用" if count else "暂无固定应用"
         self.dock_app_count_label.setText(text)
         self.dock_app_count_label.setAccessibleName(text)
+        self._rebuild_dock_app_list()
+
+    def _after_launcher_change(self):
+        self._sync_dock_ui()
+        if callable(self._launcher_changed):
+            self._launcher_changed()
+        elif self.dock is not None:
+            self.dock.reload_config()
+
+    def _add_dock_app_paths(self, paths) -> int:
+        raw = cfg.get("launcher") or []
+        raw = list(raw) if isinstance(raw, list) else []
+        existing = {
+            key
+            for item in raw
+            if isinstance(item, dict)
+            for key in [self._launcher_path_key(item.get("path"))]
+            if key
+        }
+        added = 0
+        for value in paths or ():
+            text = expand(str(value or "")).strip()
+            if not text or not os.path.exists(text):
+                continue
+            normalized = os.path.normpath(os.path.abspath(text))
+            key = os.path.normcase(normalized)
+            if key in existing:
+                continue
+            name = os.path.splitext(os.path.basename(normalized))[0] or os.path.basename(normalized)
+            raw.append({"name": name or "应用", "path": normalized.replace("\\", "/")})
+            existing.add(key)
+            added += 1
+        if added:
+            cfg.set("launcher", raw)
+            self._after_launcher_change()
+        return added
+
+    def _pick_dock_apps(self):
+        location = QtCore.QStandardPaths.writableLocation(
+            QtCore.QStandardPaths.StandardLocation.ApplicationsLocation
+        )
+        if not location or not os.path.isdir(location):
+            location = QtCore.QStandardPaths.writableLocation(
+                QtCore.QStandardPaths.StandardLocation.DesktopLocation
+            )
+        if not location or not os.path.isdir(location):
+            location = os.path.expanduser("~")
+        files, _ = QtWidgets.QFileDialog.getOpenFileNames(
+            self,
+            "添加固定应用到 Dock",
+            location,
+            "程序或快捷方式 (*.exe *.lnk *.url *.bat *.cmd);;所有文件 (*.*)",
+        )
+        if files and not self._add_dock_app_paths(files):
+            QtWidgets.QMessageBox.information(self, "底部 Dock", "所选项目已经都在固定应用中。")
+
+    def _remove_dock_app(self, index: int) -> bool:
+        items = self._launcher_items()
+        if not (0 <= index < len(items)):
+            return False
+        target = self._launcher_path_key(items[index].get("path"))
+        raw = cfg.get("launcher") or []
+        if not isinstance(raw, list):
+            return False
+        kept = [
+            item for item in raw
+            if not (
+                isinstance(item, dict)
+                and target is not None
+                and self._launcher_path_key(item.get("path")) == target
+            )
+        ]
+        if len(kept) == len(raw):
+            return False
+        cfg.set("launcher", kept)
+        self._after_launcher_change()
+        return True
 
     def _on_dock_enabled(self, checked: bool):
         if self.dock is not None:

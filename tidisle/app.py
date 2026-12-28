@@ -392,14 +392,17 @@ def main():
         cfg.set("island.hidden_pages", hidden)
         island.refresh_pages()
 
+    def refresh_launcher():
+        P["home"].build_launcher()
+        dock.reload_config()
+
     def reload_cfg():
         cfg.load()
         island.refresh_pages()
         theme.set_mode(cfg.get("island.theme", "auto"))
         desktop_card.reload_config()
-        dock.reload_config()
+        refresh_launcher()
         island.register_hotkeys()
-        P["home"].build_launcher()
         ctx.weather.refresh()
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
 
@@ -427,6 +430,7 @@ def main():
             updater=ctx.updater,
             desktop_card=desktop_card,
             dock=dock,
+            on_launcher_changed=refresh_launcher,
             start_page=start_page,
         )
         settings_win = win

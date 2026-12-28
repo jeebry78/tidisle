@@ -243,6 +243,28 @@ class DockTests(unittest.TestCase):
         self.assertTrue(cfg.get("dock.auto_hide"))
         self.assertTrue(dock.auto_hide())
 
+    def test_settings_dock_page_adds_and_removes_fixed_apps(self):
+        dock, _, _ = self.make_dock(auto_hide=False)
+        window = self.make_settings(dock)
+        extra = self.root / "delta.exe"
+        extra.write_bytes(b"fixture exe")
+
+        self.assertEqual(window._add_dock_app_paths([str(extra)]), 1)
+        self.assertEqual(len(cfg.get("launcher")), 4)
+        self.assertEqual(cfg.get("launcher")[-1]["name"], "delta")
+        self.assertEqual(len(dock._entries), 4)
+        self.assertEqual(window.dock_app_count_label.text(), "4 个固定应用")
+        self.assertEqual(window._dock_apps_lay.count(), 4)
+
+        self.assertEqual(window._add_dock_app_paths([str(extra)]), 0)
+        self.assertEqual(len(cfg.get("launcher")), 4)
+
+        self.assertTrue(window._remove_dock_app(3))
+        self.assertEqual(len(cfg.get("launcher")), 3)
+        self.assertEqual(len(dock._entries), 3)
+        self.assertEqual(window.dock_app_count_label.text(), "3 个固定应用")
+        self.assertEqual(window._dock_apps_lay.count(), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
