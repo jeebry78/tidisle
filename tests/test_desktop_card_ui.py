@@ -81,6 +81,8 @@ class DesktopCardUiTests(unittest.TestCase):
             ),
             mock.patch.object(cfg, "save"),
             mock.patch.dict(os.environ, {"TIDISLE_REDUCED_MOTION": "1"}),
+            # 测试不依赖系统真实鼠标按键状态；否则运行测试时用户按住鼠标会让悬停用例偶发失败。
+            mock.patch.object(DesktopCard, "_left_button_down", return_value=False),
         ):
             override.start()
             self.addCleanup(override.stop)

@@ -1130,7 +1130,9 @@ class SettingsWindow(QtWidgets.QDialog):
         self._dock_apps_lay.setSpacing(2)
         ilay.addLayout(self._dock_apps_lay)
         ilay.addWidget(_WrappedLabel(
-            "悬停图标会放大，点击可启动应用或切到已打开的窗口，正在运行的应用下方会显示指示点。",
+            "鼠标指向的图标会单独放大，点击可启动应用或切到已打开的窗口，正在运行的应用下方会显示指示点。"
+            "从桌面拖入的程序或快捷方式会移入 Dock 收纳目录，桌面上的原图标不再保留；"
+            "这里通过「添加应用…」选择的项目只保存路径引用。",
             11.5,
             level=2,
         ))

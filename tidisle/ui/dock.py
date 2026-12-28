@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
 """底部 Dock：液态玻璃快捷栏。
 
-固定应用沿用 ``launcher`` 配置。悬停图标按距离弹性放大，点击启动或聚焦已有窗口；
+固定应用沿用 ``launcher`` 配置。鼠标指向的图标单独弹性放大，点击启动或聚焦已有窗口；
 运行中的应用下方有指示点。默认自动隐藏到底部，只留一条极简提示，鼠标靠近屏幕
 底部居中区域时滑出，移开后收回。窗口位置固定在屏幕底部，背景通过毛玻璃线程抓取。
 """
 from __future__ import annotations
 
 import ctypes
-import math
 import os
 import time
 from ctypes import wintypes
@@ -39,7 +38,6 @@ DOCK_HIDE_DELAY_MS = 360
 DOCK_RUNNING_MS = 1800
 DOCK_HOT_HEIGHT = 38.0
 DOCK_MAG_STRENGTH = 0.48
-DOCK_MAG_SIGMA = 1.45
 DOCK_MIN_SCALE = 0.35
 
 GWL_EXSTYLE = -20
@@ -473,11 +471,7 @@ class Dock(QtWidgets.QWidget):
             return
         self._hover_i = index
         for j, spring in enumerate(self._mag):
-            if index < 0:
-                target = 1.0
-            else:
-                d = (j - index) / DOCK_MAG_SIGMA
-                target = 1.0 + DOCK_MAG_STRENGTH * math.exp(-0.5 * d * d)
+            target = 1.0 + DOCK_MAG_STRENGTH if index >= 0 and j == index else 1.0
             spring.to(target, *Motion.DOCK_MAG_SPRING)
         self._kick()
         self.update()
@@ -680,13 +674,24 @@ class Dock(QtWidgets.QWidget):
         e.setDropAction(Qt.DropAction.CopyAction)
         e.accept()
         self._reveal.to(1.0, *Motion.DOCK_REVEAL_SPRING)
-        added = launcher.add_paths(paths, allow_any=False)
-        if added:
+        try:
+            result = launcher.pin_dropped(paths)
+        except Exception as exc:  # noqa: BLE001
+            self.notice.emit(f"未能固定应用：{exc}")
+            self._kick()
+            return
+        if result.changed:
             self.reload_config()
             self.launcher_changed.emit()
-            self.apps_pinned.emit(added)
-        else:
+            self.apps_pinned.emit(result.added + result.updated)
+        elif not result.failed:
             self.notice.emit("这些应用已经在 Dock 中")
+        if result.failed:
+            names = "、".join(
+                launcher.display_name(path) for path, _reason in result.failed[:2]
+            )
+            suffix = " 等" if len(result.failed) > 2 else ""
+            self.notice.emit(f"未能移入 Dock：{names}{suffix}")
         self._kick()
 
     def _kick(self):

@@ -8,6 +8,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtTest import QTest
 
 from tidisle.core.config import DEFAULTS, cfg
+from tidisle.services import launcher
 from tidisle.services.updater import UpdateService
 from tidisle.ui.dock import Dock
 from tidisle.ui.glass import Backdrop
@@ -159,7 +160,8 @@ class DockTests(unittest.TestCase):
         QTest.qWait(40)
         self.assertEqual(dock._hover_i, 1)
         self.assertGreater(dock._mag[1].x, 1.3)
-        self.assertGreater(dock._mag[0].x, 1.05)
+        self.assertAlmostEqual(dock._mag[0].x, 1.0, places=2)
+        self.assertAlmostEqual(dock._mag[2].x, 1.0, places=2)
         self.assertEqual(dock._hover_index_at(center), 1)
 
         local = dock.mapFromGlobal(center)
@@ -172,6 +174,17 @@ class DockTests(unittest.TestCase):
         QTest.qWait(20)
         self.assertEqual(len(opened), 1)
         self.assertEqual(opened[0]["name"], "Beta")
+
+        # 移到另一个图标后，只有新指向的图标放大，之前的那个恢复原尺寸。
+        second = dock._icon_center_global(2).toPoint()
+        cursor[0] = second
+        dock._poll_cursor()
+        dock._poll_cursor()
+        QTest.qWait(60)
+        self.assertEqual(dock._hover_i, 2)
+        self.assertGreater(dock._mag[2].x, 1.3)
+        self.assertAlmostEqual(dock._mag[1].x, 1.0, places=2)
+        self.assertAlmostEqual(dock._mag[0].x, 1.0, places=2)
 
     def test_autohide_reveals_at_bottom_and_hides_after_leaving(self):
         dock, _, cursor = self.make_dock(auto_hide=True)
@@ -265,7 +278,7 @@ class DockTests(unittest.TestCase):
         self.assertEqual(window.dock_app_count_label.text(), "3 个固定应用")
         self.assertEqual(window._dock_apps_lay.count(), 3)
 
-    def test_dragging_desktop_app_to_dock_pins_without_moving_source(self):
+    def test_dragging_other_folder_app_to_dock_pins_without_moving_source(self):
         dock, _, _ = self.make_dock(auto_hide=True)
         dock._poll.stop()
         dropped = self.root / "zeta.lnk"
@@ -316,6 +329,87 @@ class DockTests(unittest.TestCase):
         self.assertEqual(len(cfg.get("launcher")), 4)
         self.assertEqual(notices, ["这些应用已经在 Dock 中"])
         self.assertTrue(dropped.exists())
+
+    def test_dragging_desktop_shortcut_moves_it_into_dock_library(self):
+        dock, _, _ = self.make_dock(auto_hide=False)
+        desktop = self.root / "Desktop"
+        desktop.mkdir()
+        source = desktop / "pinned.lnk"
+        source.write_bytes(b"fixture shortcut")
+        library = self.root / "dock_items"
+        mime = QtCore.QMimeData()
+        mime.setUrls([QtCore.QUrl.fromLocalFile(str(source))])
+        pinned, changed, notices = [], [], []
+        dock.apps_pinned.connect(pinned.append)
+        dock.launcher_changed.connect(lambda: changed.append(True))
+        dock.notice.connect(notices.append)
+        with mock.patch.object(
+            launcher, "system_desktop_roots", return_value=[str(desktop)]
+        ), mock.patch.object(launcher, "DOCK_LIBRARY_DIR", library):
+            drop = QtGui.QDropEvent(
+                QtCore.QPointF(12, 12),
+                Qt.DropAction.CopyAction,
+                mime,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            dock.dropEvent(drop)
+        self.assertFalse(source.exists())
+        stored = library / "pinned.lnk"
+        self.assertTrue(stored.is_file())
+        items = cfg.get("launcher")
+        self.assertEqual(len(items), 4)
+        self.assertEqual(items[-1]["name"], "pinned")
+        self.assertEqual(launcher.path_key(items[-1]["path"]), launcher.path_key(str(stored)))
+        self.assertEqual(len(dock._entries), 4)
+        self.assertEqual(pinned, [1])
+        self.assertEqual(changed, [True])
+        self.assertEqual(notices, [])
+        self.assertTrue(source.parent.is_dir())
+
+    def test_desktop_reference_already_pinned_is_moved_and_updated(self):
+        desktop = self.root / "Desktop"
+        desktop.mkdir()
+        source = desktop / "already.lnk"
+        source.write_bytes(b"fixture shortcut")
+        library = self.root / "dock_items"
+        cfg.data["launcher"].append({
+            "name": "我的固定项",
+            "path": str(source).replace("\\", "/"),
+            "args": ["--flag"],
+        })
+        result = launcher.pin_dropped(
+            [str(source)],
+            desktop_roots=[str(desktop)],
+            library_dir=library,
+        )
+        self.assertEqual((result.added, result.updated, result.moved), (0, 1, 1))
+        self.assertTrue(result.changed)
+        self.assertFalse(source.exists())
+        stored = library / "already.lnk"
+        self.assertTrue(stored.is_file())
+        items = cfg.get("launcher")
+        self.assertEqual(len(items), 4)
+        entry = next(item for item in items if item["name"] == "我的固定项")
+        self.assertEqual(launcher.path_key(entry["path"]), launcher.path_key(str(stored)))
+        self.assertEqual(entry["args"], ["--flag"])
+
+    def test_desktop_drop_move_failure_does_not_pin_or_remove_source(self):
+        desktop = self.root / "Desktop"
+        desktop.mkdir()
+        source = desktop / "locked.lnk"
+        source.write_bytes(b"fixture shortcut")
+        with mock.patch.object(launcher, "_move_path", side_effect=OSError("in use")):
+            result = launcher.pin_dropped(
+                [str(source)],
+                desktop_roots=[str(desktop)],
+                library_dir=self.root / "dock_items",
+            )
+        self.assertFalse(result.changed)
+        self.assertEqual(result.added, 0)
+        self.assertEqual(len(result.failed), 1)
+        self.assertTrue(source.exists())
+        self.assertEqual(len(cfg.get("launcher")), 3)
 
     def test_dragging_non_app_file_to_dock_is_ignored(self):
         dock, _, _ = self.make_dock(auto_hide=False)

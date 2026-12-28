@@ -7,14 +7,33 @@ Dock 的固定应用和主页的应用启动器共用 config.json 的 launcher �
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from ..core.config import cfg, expand
+from ..core.config import DATA_DIR, cfg, expand
+from .desktop_card import _move_path, path_is_on_desktop, system_desktop_roots
 
 APP_EXTENSIONS = {
     ".exe", ".lnk", ".url", ".bat", ".cmd", ".msc", ".appref-ms",
 }
+
+DOCK_LIBRARY_DIR = DATA_DIR / "dock_items"
+
+
+@dataclass
+class DropResult:
+    """拖到 Dock 的结果；桌面上的程序/快捷方式会被移动并改写启动项路径。"""
+
+    added: int = 0
+    updated: int = 0
+    moved: int = 0
+    duplicates: int = 0
+    failed: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.added or self.updated)
 
 
 def items() -> list[dict]:
@@ -100,6 +119,101 @@ def add_paths(paths: Iterable, *, allow_any: bool = False) -> int:
     if added:
         cfg.set("launcher", raw)
     return added
+
+
+def _unique_library_target(library: Path, name: str) -> Path:
+    library.mkdir(parents=True, exist_ok=True)
+    stem, suffix = os.path.splitext(name)
+    target = library / name
+    index = 2
+    while target.exists():
+        target = library / f"{stem} ({index}){suffix}"
+        index += 1
+        if index > 100_000:
+            raise OSError(f"无法为 {name} 生成唯一的收纳文件名")
+    return target
+
+
+def pin_dropped(
+    paths: Iterable,
+    *,
+    desktop_roots: Iterable | None = None,
+    library_dir=None,
+) -> DropResult:
+    """固定拖到 Dock 的应用；直接来自桌面的项目会移入 Dock 收纳目录。
+
+    只接受程序/快捷方式。桌面上的源文件移动成功后，launcher 中原本指向桌面
+    的同一项会改写为新路径；移动失败则不新增也不改写，避免桌面图标仍然留在
+    原处却显示“已固定”。其他位置的路径保持原样，只记录引用。
+    """
+    roots = (
+        [expand(str(root)) for root in desktop_roots if str(root or "").strip()]
+        if desktop_roots is not None
+        else system_desktop_roots()
+    )
+    library = Path(library_dir) if library_dir is not None else DOCK_LIBRARY_DIR
+    result = DropResult()
+    raw = cfg.get("launcher") or []
+    raw = list(raw) if isinstance(raw, list) else []
+    index_by_key: dict[str, int] = {}
+    for index, item in enumerate(raw):
+        if isinstance(item, dict):
+            key = path_key(item.get("path"))
+            if key and key not in index_by_key:
+                index_by_key[key] = index
+    moved_pairs: list[tuple[Path, Path]] = []
+    changed = False
+    try:
+        for value in paths or ():
+            text = expand(str(value or "")).strip()
+            if not text or not is_pinnable_app(text):
+                continue
+            source = Path(os.path.normpath(os.path.abspath(text)))
+            key = path_key(str(source))
+            if path_is_on_desktop(str(source), roots):
+                name = display_name(str(source))
+                try:
+                    target = _unique_library_target(library, source.name)
+                    _move_path(source, target)
+                except OSError as exc:
+                    result.failed.append((str(source), str(exc)))
+                    continue
+                moved_pairs.append((source, target))
+                result.moved += 1
+                stored = str(target).replace("\\", "/")
+                existing_index = index_by_key.get(key)
+                if existing_index is not None:
+                    item = dict(raw[existing_index])
+                    item["path"] = stored
+                    raw[existing_index] = item
+                    index_by_key.pop(key, None)
+                    index_by_key[path_key(stored)] = existing_index
+                    result.updated += 1
+                else:
+                    raw.append({"name": name, "path": stored})
+                    index_by_key[path_key(stored)] = len(raw) - 1
+                    result.added += 1
+                changed = True
+                continue
+            if key in index_by_key:
+                result.duplicates += 1
+                continue
+            raw.append({"name": display_name(str(source)), "path": str(source).replace("\\", "/")})
+            index_by_key[key] = len(raw) - 1
+            result.added += 1
+            changed = True
+        if changed:
+            cfg.set("launcher", raw)
+    except BaseException:
+        # 配置落盘失败时把刚移动的文件还原，避免桌面图标消失但 Dock 没记住。
+        for original, target in reversed(moved_pairs):
+            try:
+                if target.exists() and not original.exists():
+                    _move_path(target, original)
+            except OSError:
+                pass
+        raise
+    return result
 
 
 def remove_at(index: int) -> bool:

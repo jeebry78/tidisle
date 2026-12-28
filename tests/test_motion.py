@@ -1,4 +1,5 @@
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -337,6 +338,35 @@ class ReducedMotionIslandTests(unittest.TestCase):
         self.assertAlmostEqual(island.sw.k, Motion.ISLAND_ENTER_SPRING[0])
         self.assertAlmostEqual(island.sh.k, Motion.ISLAND_ENTER_SPRING[0])
         self.assertEqual(island.timer.interval(), Motion.FRAME_MS)
+        island.timer.stop()
+
+    def test_expand_animation_runs_again_after_collapse(self):
+        island = self.make_island()
+
+        def advance(ticks: int):
+            for _ in range(ticks):
+                island._last = time.perf_counter() - 1 / 60
+                island._tick()
+
+        with motion_env("0"):
+            island.expand()
+            self.assertGreater(island.sw.target, island.sw.x + 100)
+            advance(120)
+            self.assertAlmostEqual(island.sw.x, island.sw.target, places=2)
+            self.assertAlmostEqual(island.sh.x, island.sh.target, places=2)
+
+            island.collapse()
+            advance(120)
+            self.assertLess(island.sw.x, 200)
+            self.assertAlmostEqual(island.sw.x, island.sw.target, places=2)
+
+            # 第二次展开必须重新从胶囊尺寸长出来，不能被上一轮的过冲锁存直接设成目标值。
+            island.expand()
+            width_before_tick = island.sw.x
+            self.assertGreater(island.sw.target, width_before_tick + 100)
+            advance(1)
+            self.assertGreater(island.sw.x, width_before_tick - 5)
+            self.assertLess(island.sw.x, island.sw.target - 50)
         island.timer.stop()
 
     def test_default_collapse_delay_is_shortened(self):

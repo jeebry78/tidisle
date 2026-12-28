@@ -406,6 +406,10 @@ class Island(QtWidgets.QWidget):
             self.show_page(page)
         if not self.expanded:
             self.expanded = True
+            # 过冲保护只针对当前这次展开动画；收起后再次展开若目标尺寸相同，
+            # 旧锁存会让第一帧直接把宽高设成目标值，动画就消失了。
+            self._floor_t.clear()
+            self._floor_on.clear()
             self.compact_a.to(0, 900, 1.0)
             self.poke.snap(0.0)                       # 展开时清掉按压形变
             w, h = self.target_size()
