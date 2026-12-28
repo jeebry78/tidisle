@@ -22,7 +22,6 @@ class G:
     CPU = "\uE950"
     PULSE = "\uE9D9"
     CLIP = "\uE77F"
-    DOCUMENT = "\uE8A5"
     COPY = "\uE8C8"
     TRANSLATE = "\uF2B7"
     VOLUME = "\uE767"

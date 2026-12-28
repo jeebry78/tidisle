@@ -411,6 +411,7 @@ class SettingsWindow(QtWidgets.QDialog):
         self._set_autostart = set_autostart
         self.updater = updater
         self._changelog = load_changelog()
+        self._changelog_signature: tuple | None = None
         self._win_origin = QtCore.QPoint(0, 0)
         self.page_switches: dict[str, Switch] = {}
         self._switches_to_sync: list[tuple[Switch, object]] = []
@@ -549,7 +550,6 @@ class SettingsWindow(QtWidgets.QDialog):
             ("pages", G.APPS, "页面显示"),
             ("system", G.GEAR, "系统"),
             ("update", G.REFRESH, "更新"),
-            ("changelog", G.DOCUMENT, "更新日志"),
         ]
         self._nav_buttons: list[_NavButton] = []
         for i, (_, glyph, text) in enumerate(self._nav_defs):
@@ -585,7 +585,6 @@ class SettingsWindow(QtWidgets.QDialog):
         self._build_pages_page()
         self._build_system_page()
         self._build_update_page()
-        self._build_update_log_page()
 
     def _select_page(self, index: int):
         self.stack.setCurrentIndex(index)
@@ -758,41 +757,15 @@ class SettingsWindow(QtWidgets.QDialog):
         slay.addLayout(actions)
         lay.addWidget(status_card)
 
-        log_card = Card(radius=16, alpha=0.9)
-        llay = QtWidgets.QVBoxLayout(log_card)
-        llay.setContentsMargins(20, 16, 20, 16)
-        llay.setSpacing(4)
-        self.changelog_heading = Label("更新内容", 13.5, W.Bold)
-        self.changelog_meta = Label("", 12, W.DemiBold, level=2)
-        self.changelog_body = _WrappedLabel("", 12, level=2)
-        llay.addWidget(self.changelog_heading)
-        llay.addWidget(self.changelog_meta)
-        llay.addWidget(self.changelog_body)
-        lay.addWidget(log_card)
+        lay.addSpacing(4)
+        lay.addWidget(Label("更新日志", 15.5, W.Bold))
+        self._update_log_host = QtWidgets.QWidget()
+        self._update_log_layout = QtWidgets.QVBoxLayout(self._update_log_host)
+        self._update_log_layout.setContentsMargins(0, 0, 0, 0)
+        self._update_log_layout.setSpacing(10)
+        lay.addWidget(self._update_log_host)
         lay.addStretch(1)
         self._sync_update_ui()
-
-    def _build_update_log_page(self):
-        area, lay = self._make_page(
-            "更新日志",
-            f"版本、日期和更新内容。当前版本 v{self.updater.current_version}。",
-        )
-        sections = self._changelog or []
-        if not sections:
-            lay.addWidget(Label("暂无更新日志。", 12, W.Normal, level=2))
-        for section in sections:
-            card = Card(radius=16, alpha=0.9)
-            clay = QtWidgets.QVBoxLayout(card)
-            clay.setContentsMargins(20, 16, 20, 16)
-            clay.setSpacing(4)
-            version = str(section.get("version") or "")
-            date = str(section.get("date") or "")
-            clay.addWidget(Label(f"v{version}" + (f" · {date}" if date else ""), 14, W.Bold))
-            changes = plain_changes(section.get("changes") or [])
-            body = "\n".join(f"•  {line}" for line in changes) if changes else "暂无更新内容。"
-            clay.addWidget(_WrappedLabel(body, 12, level=2))
-            lay.addWidget(card)
-        lay.addStretch(1)
 
     # ------------------------------------------------------------------ 应用设置
     @staticmethod
@@ -932,28 +905,59 @@ class SettingsWindow(QtWidgets.QDialog):
             self._progress_host.setVisible(True)
             self._apply_progress(done, total)
 
-    @staticmethod
-    def _changes_from_notes(info: dict) -> list[str]:
-        return release_changes(info)
-
     def _sync_changelog(self):
         up = self.updater
         info = up.info if up.state in ("available", "downloading", "ready") else None
-        version = str((info or {}).get("version") or up.current_version)
-        date = str((info or {}).get("date") or "")
-        changes: list[str] = []
+        entries: list[dict] = []
         if info:
-            changes = self._changes_from_notes(info)
-        section = find_changelog(self._changelog, version)
-        if not changes and section:
-            changes = list(section.get("changes") or [])
-            date = date or str(section.get("date") or "")
-        if not changes and info and info.get("notes"):
-            changes = [str(info.get("notes")).strip()]
-        meta = f"v{version}" + (f" · {date}" if date else "")
-        self.changelog_meta.setText(meta)
-        changes = plain_changes(changes)
-        self.changelog_body.setText("\n".join(f"•  {line}" for line in changes) if changes else "暂无更新日志。")
+            version = str(info.get("version") or "")
+            changes = plain_changes(release_changes(info))
+            if not changes:
+                section = find_changelog(self._changelog, version)
+                if section:
+                    changes = plain_changes(section.get("changes") or [])
+            entries.append({
+                "version": version,
+                "date": str(info.get("date") or ""),
+                "changes": changes,
+            })
+        for section in self._changelog:
+            version = str(section.get("version") or "")
+            if info and version == str(info.get("version") or ""):
+                continue
+            entries.append({
+                "version": version,
+                "date": str(section.get("date") or ""),
+                "changes": plain_changes(section.get("changes") or []),
+            })
+
+        signature = tuple(
+            (entry["version"], entry["date"], tuple(entry["changes"])) for entry in entries
+        )
+        if signature == self._changelog_signature:
+            return
+        self._changelog_signature = signature
+
+        while self._update_log_layout.count():
+            item = self._update_log_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        if not entries:
+            self._update_log_layout.addWidget(Label("暂无更新日志。", 12, W.Normal, level=2))
+            return
+        for entry in entries:
+            card = Card(radius=16, alpha=0.9)
+            clay = QtWidgets.QVBoxLayout(card)
+            clay.setContentsMargins(20, 16, 20, 16)
+            clay.setSpacing(4)
+            date = entry["date"]
+            meta = f"v{entry['version']}" + (f" · {date}" if date else "")
+            clay.addWidget(Label(meta, 14, W.Bold))
+            changes = entry["changes"]
+            body = "\n".join(f"•  {line}" for line in changes) if changes else "暂无更新内容。"
+            clay.addWidget(_WrappedLabel(body, 12, level=2))
+            self._update_log_layout.addWidget(card)
 
     def _sync_update_ui(self):
         up = self.updater
