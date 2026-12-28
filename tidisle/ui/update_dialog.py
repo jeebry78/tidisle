@@ -11,6 +11,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..core.changelog import plain_changes, release_changes
 from .branding import app_icon
 from .glass import Backdrop
+from .motion import play_window_entrance, reduced_motion
 from .settings_window import _AccentButton, _BrandBadge, _ProgressBar, _WrappedLabel
 from .theme import G, W, theme
 from .widgets import Card, IconButton, Label, PillButton, ScrollArea, painter
@@ -76,6 +77,8 @@ class UpdateDialog(QtWidgets.QDialog):
         self.setWindowTitle("Tidisle 更新")
         self.setWindowIcon(app_icon())
         self.setFixedSize(self.WINDOW_W, self.WINDOW_H)
+        self._entrance_pending = True
+        self.setWindowOpacity(1.0 if reduced_motion() else 0.0)
 
         self.backdrop = Backdrop()
         self.backdrop.ready.connect(self._on_backdrop)
@@ -110,6 +113,9 @@ class UpdateDialog(QtWidgets.QDialog):
         self.backdrop.start()
         self._bd_timer.start()
         self._request_backdrop(urgent=True)
+        if self._entrance_pending:
+            self._entrance_pending = False
+            play_window_entrance(self)
 
     def _request_backdrop(self, urgent: bool = False):
         if not self.isVisible():

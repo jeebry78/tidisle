@@ -381,6 +381,7 @@ class CityChip(Hoverable):
         self.glyph = ("", "Segoe Fluent Icons")
         self.selected = False
         self.default = idx == 0
+        self.setAccessibleName(name)
         self.setFixedHeight(30)
         self._fit()
 
@@ -390,6 +391,7 @@ class CityChip(Hoverable):
 
     def set_info(self, temp: str, glyph):
         self.temp, self.glyph = temp, glyph
+        self.setAccessibleDescription(temp or "--°")
         self._fit()
         self.update()
 

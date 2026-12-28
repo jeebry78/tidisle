@@ -10,6 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ...core.bg import launch
 from ...core.config import cfg, expand
 from ..anim import Spring, clamp
+from ..motion import reduced_motion
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, PillButton, ScrollArea, Themed, fmt_time, hbox,
                        painter, rounded_pixmap, vbox)
@@ -270,11 +271,14 @@ class MediaCard(Card):
 
 # ======================================================================== 快捷操作 / 启动器
 class Action(Hoverable):
+    FOCUS_RADIUS = 16.0
+
     def __init__(self, glyph: str, title: str, parent=None):
         super().__init__(parent)
         self.glyph = glyph
         self.title = title
         self.on = False
+        self.setAccessibleName(title)
         self.setFixedHeight(58)
 
     def set_on(self, on: bool, glyph: str | None = None, title: str | None = None):
@@ -283,6 +287,7 @@ class Action(Hoverable):
             self.glyph = glyph
         if title:
             self.title = title
+            self.setAccessibleName(title)
         self.update()
 
     def paintEvent(self, e):
@@ -344,6 +349,8 @@ def resolve_appx(spec: str, cb):
 
 
 class LaunchIcon(Hoverable):
+    FOCUS_RADIUS = 12.0
+
     def __init__(self, item: dict, opener=None, parent=None):
         super().__init__(parent)
         self.item = item
@@ -357,6 +364,7 @@ class LaunchIcon(Hoverable):
             self.pm = file_icon(expand(icon_spec) or self.path)
         self.setFixedSize(44, 44)
         self.setToolTip(item.get("name", os.path.basename(self.path)))
+        self.setAccessibleName(item.get("name", os.path.basename(self.path)))
         self.clicked.connect(self.run)
 
     def _set_icon(self, path):
@@ -407,7 +415,8 @@ class PetWidget(QtWidgets.QWidget):
         theme.changed.connect(self.update)
 
     def showEvent(self, e):
-        self._t.start()
+        if not reduced_motion():
+            self._t.start()
 
     def hideEvent(self, e):
         self._t.stop()
@@ -454,6 +463,10 @@ class LaunchStrip(QtWidgets.QScrollArea):
         start = self._anim.endValue() if self._anim.state() == QtCore.QAbstractAnimation.State.Running else bar.value()
         target = max(0, min(bar.maximum(), int(start) - d))
         self._anim.stop()
+        if reduced_motion():
+            bar.setValue(target)
+            e.accept()
+            return
         self._anim.setStartValue(bar.value())
         self._anim.setEndValue(target)
         self._anim.start()
@@ -523,15 +536,19 @@ def cfg_path():
 
 # ======================================================================== 消息
 class AppTile(Hoverable):
+    FOCUS_RADIUS = 18.0
+
     def __init__(self, kind: str, name: str, glyph: str, parent=None):
         super().__init__(parent)
         self.kind, self.name, self.glyph = kind, name, glyph
         self.count = 0
         self.last = ""
+        self.setAccessibleName(name)
         self.setFixedHeight(84)
 
     def set_count(self, n: int, last: str = ""):
         self.count, self.last = n, last
+        self.setAccessibleDescription(last)
         self.update()
 
     def paintEvent(self, e):

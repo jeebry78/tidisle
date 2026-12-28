@@ -8,6 +8,7 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .anim import Spring, clamp
+from .motion import Motion
 from .theme import W, icon_font, theme, ui_font
 
 Qt = QtCore.Qt
@@ -20,6 +21,72 @@ def painter(w: QtWidgets.QWidget) -> QtGui.QPainter:
     p.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing)
     p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
     return p
+
+
+class FocusRing(QtWidgets.QWidget):
+    """键盘焦点环：挂在目标控件上，仅用键盘聚焦时显示，不参与鼠标命中。
+
+    自绘控件没有原生 :focus-visible，统一用它而不是给每个按钮加常驻描边。
+    """
+
+    def __init__(self, target: QtWidgets.QWidget, radius=None, circular: bool = False, color=None):
+        super().__init__(target)
+        self._target = target
+        self._radius = radius if callable(radius) else (lambda: float(radius if radius is not None else 0))
+        self._circular = circular
+        self._color = color or (lambda: theme.accent)
+        self._keyboard_focus = False
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setGeometry(target.rect())
+        target.installEventFilter(self)
+        theme.changed.connect(self.update)
+        self.hide()
+
+    def eventFilter(self, watched, event):
+        if watched is self._target:
+            kind = event.type()
+            if kind == QtCore.QEvent.Type.FocusIn:
+                self._keyboard_focus = event.reason() in (
+                    Qt.FocusReason.TabFocusReason,
+                    Qt.FocusReason.BacktabFocusReason,
+                    Qt.FocusReason.ShortcutFocusReason,
+                )
+                self._sync()
+            elif kind == QtCore.QEvent.Type.FocusOut:
+                self._keyboard_focus = False
+                self._sync()
+            elif kind == QtCore.QEvent.Type.Resize:
+                self.setGeometry(self._target.rect())
+        return False
+
+    def _sync(self):
+        try:
+            active = self._keyboard_focus and self._target.hasFocus()
+        except RuntimeError:
+            return
+        if active:
+            self.setGeometry(self._target.rect())
+            self.show()
+            self.raise_()
+        else:
+            self.hide()
+
+    def paintEvent(self, event):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1.2, 1.2, -1.2, -1.2)
+        if r.width() <= 0 or r.height() <= 0:
+            return
+        col = QtGui.QColor(self._color())
+        col.setAlphaF(0.95)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QtGui.QPen(col, 2.0))
+        if self._circular:
+            p.drawEllipse(r)
+        else:
+            radius = min(float(self._radius()), r.height() / 2, r.width() / 2)
+            p.drawRoundedRect(r, radius, radius)
+        p.end()
 
 
 class Themed:
@@ -37,16 +104,33 @@ class Themed:
 class Hoverable(QtWidgets.QWidget, Themed):
     clicked = QtCore.Signal()
     right_clicked = QtCore.Signal()
+    FOCUS_RADIUS: float | None = None
+    FOCUS_CIRCLE = False
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hover = Spring(0, 420, 1.0, 0.01)
-        self._press = Spring(0, 600, 0.7, 0.01)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._hover = Spring(0, *Motion.HOVER_SPRING)
+        self._press = Spring(0, *Motion.PRESS_SPRING)
         self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self._last = time.perf_counter()
         self._hook_theme()
+        self._focus_ring = FocusRing(
+            self,
+            radius=self._focus_radius,
+            circular=bool(self.FOCUS_CIRCLE),
+        )
+
+    def _focus_radius(self) -> float:
+        radius = getattr(self, "FOCUS_RADIUS", None)
+        return float(radius) if radius is not None else self.height() / 2
+
+    def setToolTip(self, text: str):
+        super().setToolTip(text)
+        if text and not self.accessibleName():
+            self.setAccessibleName(text)
 
     def _kick(self):
         if not self._timer.isActive():
@@ -88,12 +172,39 @@ class Hoverable(QtWidgets.QWidget, Themed):
                 self.right_clicked.emit()
         e.accept()
 
+    def keyPressEvent(self, e):
+        if self.isEnabled() and e.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not e.isAutoRepeat():
+                self._press.to(1)
+                self._kick()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e):
+        if self.isEnabled() and e.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not e.isAutoRepeat():
+                self._press.to(0)
+                self._kick()
+                self.clicked.emit()
+            e.accept()
+            return
+        super().keyReleaseEvent(e)
+
+    def focusOutEvent(self, e):
+        if self._press.target > 0:
+            self._press.to(0)
+            self._kick()
+        super().focusOutEvent(e)
+
     def press_scale(self) -> float:
         return 1.0 - 0.06 * self._press.x
 
 
 class IconButton(Hoverable):
     """圆形图标按钮：悬停时出现半透明白底。"""
+    FOCUS_CIRCLE = True
+
     def __init__(self, glyph: str, size: int = 32, icon_px: int = 15, tip: str = "", parent=None,
                  filled: bool = False):
         super().__init__(parent)
@@ -118,6 +229,8 @@ class IconButton(Hoverable):
 
     def paintEvent(self, e):
         p = painter(self)
+        if not self.isEnabled():
+            p.setOpacity(0.42)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
         s = self.press_scale()
         p.translate(r.center())
@@ -149,6 +262,7 @@ class PillButton(Hoverable):
         self.text = text
         self.glyph = glyph
         self.primary = primary
+        self.setAccessibleName(text)
         self.setFixedHeight(height)
         self._fit()
 
@@ -159,11 +273,14 @@ class PillButton(Hoverable):
 
     def set_text(self, t: str):
         self.text = t
+        self.setAccessibleName(t)
         self._fit()
         self.update()
 
     def paintEvent(self, e):
         p = painter(self)
+        if not self.isEnabled():
+            p.setOpacity(0.45)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
         s = self.press_scale()
         p.translate(r.center())
@@ -259,6 +376,10 @@ class Slider(QtWidgets.QWidget, Themed):
         self.label = ""
         self.setFixedHeight(height)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        if not self.accessibleName():
+            self.setAccessibleName("滑块")
+        self._focus_ring = FocusRing(self, radius=lambda: self.height() / 2)
         self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self._last = time.perf_counter()
         self._hook_theme()
@@ -315,6 +436,32 @@ class Slider(QtWidgets.QWidget, Themed):
             self.dragging = False
             self.released.emit(self.value)
 
+    def keyPressEvent(self, e):
+        step = 0.01 if (e.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 0.05
+        key = e.key()
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Down):
+            self._set_from_key(self.value - step)
+        elif key in (Qt.Key.Key_Right, Qt.Key.Key_Up):
+            self._set_from_key(self.value + step)
+        elif key == Qt.Key.Key_Home:
+            self._set_from_key(0.0)
+        elif key == Qt.Key.Key_End:
+            self._set_from_key(1.0)
+        else:
+            super().keyPressEvent(e)
+            return
+        e.accept()
+
+    def _set_from_key(self, v: float):
+        v = clamp(v, 0.0, 1.0)
+        if abs(v - self.value) < 1e-6:
+            return
+        self.value = v
+        self.shown.to(v)
+        self._kick()
+        self.moved.emit(v)
+        self.released.emit(v)
+
     def wheelEvent(self, e):
         """滑块不响应滚轮（只允许点击与拖动），滚轮事件交给外层。"""
         e.ignore()
@@ -345,6 +492,8 @@ class Slider(QtWidgets.QWidget, Themed):
 
 class Tile(Hoverable):
     """控制中心磁贴：圆形图标 + 标题 + 副标题；on 时图标圆为蓝色。"""
+    FOCUS_RADIUS = 16.0
+
     def __init__(self, glyph: str, title: str, parent=None, height: int = 52):
         super().__init__(parent)
         self.glyph = glyph
@@ -352,13 +501,15 @@ class Tile(Hoverable):
         self.sub = ""
         self.on = False
         self.enabled_ = True
-        self.on_spring = Spring(0, 380, 0.85, 0.005)
+        self.setAccessibleName(title)
+        self.on_spring = Spring(0, *Motion.TOGGLE_SPRING)
         self.setFixedHeight(height)
         self.setMinimumWidth(120)
 
     def set_state(self, on: bool, sub: str = "", enabled: bool = True):
         changed = on != self.on or sub != self.sub or enabled != self.enabled_
         self.on, self.sub, self.enabled_ = on, sub, enabled
+        self.setAccessibleDescription(sub)
         self.on_spring.to(1.0 if on else 0.0)
         if changed:
             self._kick()
@@ -423,9 +574,13 @@ class Segmented(QtWidgets.QWidget, Themed):
         super().__init__(parent)
         self.items = items
         self.index = 0
-        self.pos_ = Spring(0, 520, 0.72, 0.002)
+        self.pos_ = Spring(0, *Motion.SEGMENT_SPRING)
         self.setFixedHeight(height)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        if not self.accessibleName():
+            self.setAccessibleName("分段选择")
+        self._focus_ring = FocusRing(self, radius=lambda: self.height() / 2)
         fm = QtGui.QFontMetrics(ui_font(12, W.Medium))
         self.setMinimumWidth(sum(fm.horizontalAdvance(t) + 24 for t in items))
         self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
@@ -436,7 +591,9 @@ class Segmented(QtWidgets.QWidget, Themed):
         if i != self.index:
             self.index = i
             self.pos_.to(i)
-            self._t.start()
+            self.update()
+            if not self.pos_.rest:
+                self._t.start()
             if emit:
                 self.changed.emit(i)
 
@@ -447,8 +604,26 @@ class Segmented(QtWidgets.QWidget, Themed):
             self._t.stop()
 
     def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton:
+            super().mouseReleaseEvent(e)
+            return
         n = len(self.items)
         self.set_index(int(e.position().x() / max(1, self.width()) * n), emit=True)
+
+    def keyPressEvent(self, e):
+        key = e.key()
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+            self.set_index(self.index - 1, emit=True)
+        elif key in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+            self.set_index(self.index + 1, emit=True)
+        elif key == Qt.Key.Key_Home:
+            self.set_index(0, emit=True)
+        elif key == Qt.Key.Key_End:
+            self.set_index(len(self.items) - 1, emit=True)
+        else:
+            super().keyPressEvent(e)
+            return
+        e.accept()
 
     def paintEvent(self, e):
         p = painter(self)
@@ -550,6 +725,9 @@ class ScrollArea(QtWidgets.QScrollArea):
         self.inner.setAutoFillBackground(False)   # setWidget 会强制打开
         theme.changed.connect(self._style_bar)
         self._style_bar()
+        if not self.accessibleName():
+            self.setAccessibleName("滚动区域")
+        self._focus_ring = FocusRing(self, radius=10)
 
     def _style_bar(self):
         c = theme.qss_color(theme.text(0.25))
@@ -628,6 +806,7 @@ class LineEdit(QtWidgets.QLineEdit):
         self.setFixedHeight(32)
         self.setFont(ui_font(13))
         theme.changed.connect(self._style)
+        self._focus_ring = FocusRing(self, radius=16)
         self._style()
 
     def _style(self):
@@ -656,6 +835,7 @@ class TextEdit(QtWidgets.QPlainTextEdit):
         self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         self.viewport().setAutoFillBackground(False)
         theme.changed.connect(self._style)
+        self._focus_ring = FocusRing(self, radius=16)
         self._style()
 
     def _style(self):

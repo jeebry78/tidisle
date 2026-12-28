@@ -23,6 +23,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from ..core.config import cfg
 from .anim import Spring, clamp, lerp, smooth
 from .compact import CompactView
+from .motion import Motion, reduced_motion
 from .glass import Backdrop, exclude_from_capture
 from .nav import NavBar
 from .shape import body_path, body_points, deform, drip_path, edge_corners, neck_path, poly_path
@@ -408,8 +409,8 @@ class Island(QtWidgets.QWidget):
             self.compact_a.to(0, 900, 1.0)
             self.poke.snap(0.0)                       # 展开时清掉按压形变
             w, h = self.target_size()
-            self.sw.to(w, 420, 0.62)
-            self.sh.to(h, 420, 0.62)
+            self.sw.to(w, *Motion.ISLAND_ENTER_SPRING)
+            self.sh.to(h, *Motion.ISLAND_ENTER_SPRING)
             self.content_a.snap(0)
             tw, th = self.target_size()
             self.content.setGeometry(self._content_rect(tw, th))   # 先隐藏，形状长大后再显示
@@ -575,6 +576,10 @@ class Island(QtWidgets.QWidget):
     def _break_neck(self):
         if not self.neck_edge:
             return
+        if reduced_motion():
+            self.neck_edge = None
+            self.neck_s.snap(0)
+            return
         e = self.neck_edge
         horiz = e in ("top", "bottom")
         c = self.body.center() + QtCore.QPointF(self._win_origin)
@@ -589,8 +594,15 @@ class Island(QtWidgets.QWidget):
         if not self.timer.isActive():
             self._last = time.perf_counter()
             self.timer.start()
+        elif reduced_motion() and self.timer.interval() > 16:
+            self._last = time.perf_counter()
+            self.timer.setInterval(16)
 
     def _needs_frames(self) -> bool:
+        if reduced_motion():
+            # 形变弹簧已在 to()/snap 中即时到位；收起与展开态只保留低频刷新时钟，
+            # 不再为圆角呼吸、流光和表情动画持续出帧。
+            return self.mode != "anchored" or bool(self.drips)
         if self.mode != "anchored" or self.drips or self._bd_prev is not None:
             return True
         for s in (self.sw, self.sh, self.content_a, self.compact_a, self.neck_s):
@@ -616,8 +628,8 @@ class Island(QtWidgets.QWidget):
             cw, ch = self.target_size()
             if abs(self.sw.target - cw) > 0.5 or abs(self.sh.target - ch) > 0.5:
                 if self.content_a.x < 0.12:
-                    self.sw.to(cw, 460, 0.64)
-                    self.sh.to(ch, 460, 0.64)
+                    self.sw.to(cw, *Motion.ISLAND_EXIT_SPRING)
+                    self.sh.to(ch, *Motion.ISLAND_EXIT_SPRING)
                     if self.compact_a.target < 1:
                         self.compact_a.to(1, 420, 1.0)
         else:
@@ -693,7 +705,9 @@ class Island(QtWidgets.QWidget):
                 self.veil.update()
 
         self._update_geometry()
-        if not self._needs_frames() and self.mode == "anchored":
+        if reduced_motion() and self.mode == "anchored":
+            self.timer.setInterval(1000)
+        elif not self._needs_frames() and self.mode == "anchored":
             self.timer.stop()
             self.timer.setInterval(16)
         elif self.mode == "anchored" and self.sw.rest and self.sh.rest and not self.expanded:
@@ -809,7 +823,7 @@ class Island(QtWidgets.QWidget):
             base_r = min(30.0, h / 2, w / 2)
         t_now = time.perf_counter() - self._t0
         fillet = FILLET
-        if self.mode == "anchored" and not self.expanded:
+        if self.mode == "anchored" and not self.expanded and not reduced_motion():
             fillet *= 1.0 + 0.07 * math.sin(t_now * 1.7)            # 常态：圆角轻微"呼吸"
         fillet += min(12.0, (abs(self.sw.v) + abs(self.sh.v)) * 0.012)   # 形变越快，液面拉得越开
 
@@ -835,7 +849,7 @@ class Island(QtWidgets.QWidget):
 
         speed = math.hypot(vx, vy)
         playing_wave = (self.mode == "anchored" and not strip and not self.expanded and self.compact.mode() == "media"
-                        and self.compact.playing())
+                        and self.compact.playing() and not reduced_motion())
         poking = self.mode == "anchored" and not strip and abs(self.poke.x) > 0.01
         if speed > 30 or playing_wave or poking:
             pts = body_points(lbody, radii, 4.0)
@@ -1031,7 +1045,9 @@ class Island(QtWidgets.QWidget):
         # 2) 毛玻璃底（新截图与上一张交叉淡入，避免跳变）
         state = self.backdrop.state
         br = self.backdrop.brush_for(state, self._win_origin)
-        fade = (time.perf_counter() - self._bd_fade_t0) / 0.25 if self._bd_prev is not None else 1.0
+        fade = 1.0 if reduced_motion() else (
+            (time.perf_counter() - self._bd_fade_t0) / 0.25 if self._bd_prev is not None else 1.0
+        )
         if fade < 1.0:
             prev = self.backdrop.brush_for(self._bd_prev, self._win_origin)
             if prev is not None:
@@ -1061,7 +1077,7 @@ class Island(QtWidgets.QWidget):
     def _paint_rest(self, p: QtGui.QPainter, path: QtGui.QPainterPath, bb: QtCore.QRectF):
         # 5) 常态动画：沿边缘缓慢游走的流光
         t = time.perf_counter() - self._t0
-        if not self.expanded:
+        if not self.expanded and not reduced_motion():
             ph = (math.sin(t * 0.55) * 0.5 + 0.5)
             far_y = bb.bottom() if self.edge != "bottom" else bb.top()
             pt = QtCore.QPointF(bb.left() + bb.width() * ph, far_y)

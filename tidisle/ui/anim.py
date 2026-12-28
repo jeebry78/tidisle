@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 
+from .motion import reduced_motion
+
 
 class Spring:
     __slots__ = ("x", "v", "target", "k", "c", "eps")
@@ -24,12 +26,19 @@ class Spring:
         self.target = float(target)
         if stiffness is not None:
             self.tune(stiffness, ratio if ratio is not None else self.c / (2 * math.sqrt(self.k)))
+        if reduced_motion():
+            self.x = self.target
+            self.v = 0.0
 
     def snap(self, value: float):
         self.x = self.target = float(value)
         self.v = 0.0
 
     def step(self, dt: float):
+        if reduced_motion():
+            self.x = self.target
+            self.v = 0.0
+            return
         if self.rest:
             self.x = self.target
             self.v = 0.0

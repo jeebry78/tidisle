@@ -7,17 +7,21 @@
 from __future__ import annotations
 
 import os
+import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.changelog import find_changelog, load_changelog, plain_changes, release_changes
 from ..core.config import CONFIG_PATH, DATA_DIR, cfg
 from ..services.updater import RELEASES_URL, UPDATE_OWNER, UPDATE_REPO, UpdateService
+from .anim import Spring, clamp
 from .branding import app_icon
 from .glass import Backdrop
+from .motion import Motion, play_window_entrance, reduced_motion
 from .theme import G, THEME_NAMES, W, icon_font, theme, ui_font
 from .widgets import (
     Card,
+    FocusRing,
     IconButton,
     Label,
     PillButton,
@@ -31,7 +35,7 @@ Qt = QtCore.Qt
 
 
 class Switch(QtWidgets.QAbstractButton, Themed):
-    """设置项开关：主题色轨道 + 白色圆形滑块。"""
+    """设置项开关：主题色轨道 + 白色圆形滑块，状态切换使用可打断弹簧。"""
 
     def __init__(self, checked: bool = False, parent=None):
         super().__init__(parent)
@@ -40,18 +44,72 @@ class Switch(QtWidgets.QAbstractButton, Themed):
         self.setFixedSize(46, 26)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName("开关")
+        self._shown = Spring(1.0 if checked else 0.0, *Motion.TOGGLE_SPRING)
+        self._press = Spring(0.0, *Motion.PRESS_SPRING)
+        self._last = time.perf_counter()
+        self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self._hook_theme()
+        self._focus_ring = FocusRing(self, radius=13, color=lambda: theme.text(0.9))
+        self.toggled.connect(self._animate_state)
+        self.pressed.connect(self._press_down)
+        self.released.connect(self._press_up)
+
+    def _animate_state(self, checked: bool):
+        self._shown.to(1.0 if checked else 0.0, *Motion.TOGGLE_SPRING[:2])
+        self._kick()
+
+    def sync_from_checked(self):
+        """配置同步时直接到位，避免打开窗口时一排开关一起滑动。"""
+        self._shown.snap(1.0 if self.isChecked() else 0.0)
+        self._press.snap(0.0)
+        self.update()
+
+    def _press_down(self):
+        self._press.to(1.0)
+        self._kick()
+
+    def _press_up(self):
+        self._press.to(0.0)
+        self._kick()
+
+    def _kick(self):
+        if not self._timer.isActive():
+            self._last = time.perf_counter()
+            self._timer.start()
+
+    def _tick(self):
+        now = time.perf_counter()
+        dt = min(0.05, max(0.0, now - self._last))
+        self._last = now
+        self._shown.step(dt)
+        self._press.step(dt)
+        self.update()
+        if self._shown.rest and self._press.rest:
+            self._timer.stop()
 
     def paintEvent(self, e):
         p = painter(self)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        t = clamp(self._shown.x, 0.0, 1.0)
+        off = theme.track()
+        on = theme.accent
+        track = QtGui.QColor(
+            round(off.red() + (on.red() - off.red()) * t),
+            round(off.green() + (on.green() - off.green()) * t),
+            round(off.blue() + (on.blue() - off.blue()) * t),
+            round(off.alpha() + (255 - off.alpha()) * t),
+        )
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.accent if self.isChecked() else theme.track())
+        p.setBrush(track)
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         d = r.height() - 4
-        x = r.right() - d - 2 if self.isChecked() else r.left() + 2
+        travel = r.width() - d - 4
+        x = r.left() + 2 + travel * t
+        knob = d * (1.0 - 0.08 * clamp(self._press.x, 0.0, 1.0))
+        x += (d - knob) / 2
+        y = r.top() + 2 + (d - knob) / 2
         p.setBrush(QtGui.QColor(255, 255, 255))
-        p.drawEllipse(QtCore.QRectF(x, r.top() + 2, d, d))
+        p.drawEllipse(QtCore.QRectF(x, y, knob, knob))
         p.end()
 
 
@@ -185,21 +243,44 @@ class _WrappedLabel(QtWidgets.QWidget, Themed):
 
 
 class _ProgressBar(QtWidgets.QWidget, Themed):
-    """极细主题色进度条。"""
+    """极细主题色进度条；数值用无过冲弹簧跟随，快速刷新也可打断。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.value = 0.0
+        self.shown = Spring(0.0, *Motion.PROGRESS_SPRING)
+        self._last = time.perf_counter()
+        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self.setFixedHeight(8)
         self.setMinimumWidth(120)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
         self._hook_theme()
 
-    def setValue(self, value: float):
+    def setValue(self, value: float, animate: bool = True):
         value = max(0.0, min(1.0, float(value)))
-        if value != self.value:
-            self.value = value
+        if value == self.value:
+            return
+        reset = value < self.value
+        self.value = value
+        self.shown.to(value)
+        if reset or not animate or not self.isVisible():
+            self.shown.snap(value)
+            self._t.stop()
             self.update()
+            return
+        if not self.shown.rest:
+            self._last = time.perf_counter()
+            self._t.start()
+        self.update()
+
+    def _tick(self):
+        now = time.perf_counter()
+        dt = min(0.05, max(0.0, now - self._last))
+        self._last = now
+        self.shown.step(dt)
+        self.update()
+        if self.shown.rest:
+            self._t.stop()
 
     def paintEvent(self, e):
         p = painter(self)
@@ -207,45 +288,103 @@ class _ProgressBar(QtWidgets.QWidget, Themed):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(theme.track())
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        if self.value > 0:
-            fill = QtCore.QRectF(r.x(), r.y(), max(r.height(), r.width() * self.value), r.height())
+        value = clamp(self.shown.x, 0.0, 1.0)
+        if value > 0:
+            fill = QtCore.QRectF(r.x(), r.y(), max(r.height(), r.width() * value), r.height())
             p.setBrush(theme.accent)
             p.drawRoundedRect(fill, r.height() / 2, r.height() / 2)
         p.end()
 
 
-class _NavButton(QtWidgets.QAbstractButton, Themed):
-    """设置窗口左侧分类按钮。"""
+class _SpringButton(QtWidgets.QAbstractButton, Themed):
+    """带统一悬停/按压弹簧和键盘焦点环的按钮基类。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self._hover = Spring(0.0, *Motion.HOVER_SPRING)
+        self._press = Spring(0.0, *Motion.PRESS_SPRING)
+        self._last = time.perf_counter()
+        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._hook_theme()
+        self._focus_ring = FocusRing(self, radius=self._focus_radius, color=self._focus_color)
+        self.pressed.connect(self._press_down)
+        self.released.connect(self._press_up)
+
+    def _focus_radius(self) -> float:
+        return self.height() / 2
+
+    def _focus_color(self) -> QtGui.QColor:
+        return theme.accent
+
+    def _press_down(self):
+        self._press.to(1.0)
+        self._kick()
+
+    def _press_up(self):
+        self._press.to(0.0)
+        self._kick()
+
+    def enterEvent(self, e):
+        self._hover.to(1.0)
+        self._kick()
+
+    def leaveEvent(self, e):
+        self._hover.to(0.0)
+        self._press.to(0.0)
+        self._kick()
+
+    def _kick(self):
+        if not self._t.isActive():
+            self._last = time.perf_counter()
+            self._t.start()
+
+    def _tick(self):
+        now = time.perf_counter()
+        dt = min(0.05, max(0.0, now - self._last))
+        self._last = now
+        self._hover.step(dt)
+        self._press.step(dt)
+        self.update()
+        if self._hover.rest and self._press.rest:
+            self._t.stop()
+
+    def press_scale(self, amount: float = 0.04) -> float:
+        return 1.0 - amount * clamp(self._press.x, 0.0, 1.0)
+
+
+class _NavButton(_SpringButton):
+    """设置窗口左侧分类按钮；选中底块由 _SettingsNav 统一绘制并滑动。"""
 
     def __init__(self, glyph: str, text: str, parent=None):
         super().__init__(parent)
         self.setText(text)
         self._glyph = glyph
-        self._hover = False
         self.setCheckable(True)
         self.setAutoExclusive(True)
         self.setFixedHeight(40)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self._hook_theme()
+        self.setAccessibleName(text)
 
-    def enterEvent(self, e):
-        self._hover = True
-        self.update()
-
-    def leaveEvent(self, e):
-        self._hover = False
-        self.update()
+    def _focus_radius(self) -> float:
+        return 14.0
 
     def paintEvent(self, e):
         p = painter(self)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
         active = self.isChecked()
+        hv = clamp(self._hover.x, 0.0, 1.0)
         p.setPen(Qt.PenStyle.NoPen)
-        if active or self._hover:
-            p.setBrush(theme.active_pill() if active else theme.hover())
+        if not active and hv > 0.01:
+            c = theme.hover()
+            c.setAlphaF(c.alphaF() * hv)
+            p.setBrush(c)
             p.drawRoundedRect(r, 14, 14)
-        p.setPen(theme.pill_text(1.0) if active else theme.text(0.86 if self._hover else 0.68))
+        s = self.press_scale(0.02)
+        p.translate(r.center())
+        p.scale(s, s)
+        p.translate(-r.center())
+        p.setPen(theme.pill_text(1.0) if active else theme.text(0.68 + 0.18 * hv))
         p.setFont(icon_font(15))
         p.drawText(QtCore.QRectF(r.x() + 11, r.y(), 22, r.height()), Qt.AlignmentFlag.AlignCenter, self._glyph)
         p.setFont(ui_font(13, W.DemiBold if active else W.Medium))
@@ -253,20 +392,102 @@ class _NavButton(QtWidgets.QAbstractButton, Themed):
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
         p.end()
 
+    def keyPressEvent(self, e):
+        host = self.parentWidget()
+        keys = (Qt.Key.Key_Left, Qt.Key.Key_Up, Qt.Key.Key_Right, Qt.Key.Key_Down,
+                Qt.Key.Key_Home, Qt.Key.Key_End)
+        if isinstance(host, _SettingsNav) and e.key() in keys and self in host._buttons:
+            buttons = host._buttons
+            index = buttons.index(self)
+            if e.key() in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+                target = max(0, index - 1)
+            elif e.key() in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+                target = min(len(buttons) - 1, index + 1)
+            elif e.key() == Qt.Key.Key_Home:
+                target = 0
+            else:
+                target = len(buttons) - 1
+            if target != index:
+                buttons[target].click()
+                buttons[target].setFocus(Qt.FocusReason.TabFocusReason)
+            e.accept()
+            return
+        super().keyPressEvent(e)
 
-class _AccentButton(QtWidgets.QAbstractButton, Themed):
+
+class _SettingsNav(QtWidgets.QWidget, Themed):
+    """设置分类的滑动选中底；只移动选中块，不移动页面内容和键盘焦点。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._buttons: list[_NavButton] = []
+        self._index = 0
+        self._marker = Spring(0.0, *Motion.NAV_SPRING)
+        self._last = time.perf_counter()
+        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._hook_theme()
+
+    def set_buttons(self, buttons: list[_NavButton]):
+        self._buttons = list(buttons)
+        self._marker.snap(float(self._index))
+        self.update()
+
+    def set_index(self, index: int, animate: bool = True):
+        if not self._buttons:
+            return
+        index = int(clamp(index, 0, len(self._buttons) - 1))
+        self._index = index
+        self._marker.to(float(index), *Motion.NAV_SPRING[:2])
+        if not animate:
+            self._marker.snap(float(index))
+        self.update()
+        if not self._marker.rest and not self._t.isActive():
+            self._last = time.perf_counter()
+            self._t.start()
+
+    def _tick(self):
+        now = time.perf_counter()
+        dt = min(0.05, max(0.0, now - self._last))
+        self._last = now
+        self._marker.step(dt)
+        self.update()
+        if self._marker.rest:
+            self._t.stop()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.update()
+
+    def paintEvent(self, e):
+        if not self._buttons:
+            return
+        p = painter(self)
+        pos = clamp(self._marker.x, 0.0, float(len(self._buttons) - 1))
+        i0 = int(pos)
+        i1 = min(i0 + 1, len(self._buttons) - 1)
+        frac = pos - i0
+        first, second = self._buttons[i0], self._buttons[i1]
+        y = first.y() + (second.y() - first.y()) * frac
+        rect = QtCore.QRectF(1.0, y + 1.0, max(0.0, self.width() - 2.0), max(0.0, first.height() - 2.0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.active_pill())
+        p.drawRoundedRect(rect, 14, 14)
+        p.end()
+
+
+class _AccentButton(_SpringButton):
     """主题色主按钮。"""
 
     def __init__(self, text: str, glyph: str = "", parent=None):
         super().__init__(parent)
         self.setText(text)
         self._glyph = glyph
-        self._hover = False
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setFixedHeight(34)
+        self.setAccessibleName(text)
         self._fit()
-        self._hook_theme()
+
+    def _focus_color(self) -> QtGui.QColor:
+        return theme.on_fg()
 
     def _fit(self):
         fm = QtGui.QFontMetrics(ui_font(12.5, W.DemiBold))
@@ -276,27 +497,38 @@ class _AccentButton(QtWidgets.QAbstractButton, Themed):
         if glyph is not None:
             self._glyph = glyph
         self.setText(text)
+        self.setAccessibleName(text)
         self._fit()
-        self.update()
-
-    def enterEvent(self, e):
-        self._hover = True
-        self.update()
-
-    def leaveEvent(self, e):
-        self._hover = False
         self.update()
 
     def paintEvent(self, e):
         p = painter(self)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
         c = QtGui.QColor(theme.accent)
-        if self.isDown():
-            c = c.darker(110)
-        elif self._hover:
-            c = c.lighter(108)
+        hover = clamp(self._hover.x, 0.0, 1.0)
+        press = clamp(self._press.x, 0.0, 1.0)
+        if hover > 0.01:
+            lit = c.lighter(108)
+            c = QtGui.QColor(
+                round(c.red() + (lit.red() - c.red()) * hover),
+                round(c.green() + (lit.green() - c.green()) * hover),
+                round(c.blue() + (lit.blue() - c.blue()) * hover),
+                round(c.alpha() + (lit.alpha() - c.alpha()) * hover),
+            )
+        if press > 0.01:
+            dark = c.darker(110)
+            c = QtGui.QColor(
+                round(c.red() + (dark.red() - c.red()) * press),
+                round(c.green() + (dark.green() - c.green()) * press),
+                round(c.blue() + (dark.blue() - c.blue()) * press),
+                round(c.alpha() + (dark.alpha() - c.alpha()) * press),
+            )
         if not self.isEnabled():
             p.setOpacity(0.42)
+        s = self.press_scale(0.04)
+        p.translate(r.center())
+        p.scale(s, s)
+        p.translate(-r.center())
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(c)
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
@@ -339,6 +571,12 @@ class SettingRow(QtWidgets.QWidget, Themed):
             wrap.setLayout(control)
             lay.addWidget(wrap, 0, Qt.AlignmentFlag.AlignVCenter)
         elif control is not None:
+            # 按钮保留自己的可见文字（如「检查更新」），开关/分段/滑块
+            # 只有通用角色名时，用左侧设置标题作为读屏名称。
+            if control.accessibleName() in ("", "开关", "分段选择", "滑块"):
+                control.setAccessibleName(title)
+            if subtitle and hasattr(control, "setAccessibleDescription"):
+                control.setAccessibleDescription(subtitle)
             lay.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
         self._hook_theme()
 
@@ -427,6 +665,8 @@ class SettingsWindow(QtWidgets.QDialog):
         self.setWindowIcon(app_icon())
         self.setFixedSize(self.WINDOW_W, self.WINDOW_H)
         self._center_on_screen()
+        self._entrance_pending = True
+        self.setWindowOpacity(1.0 if reduced_motion() else 0.0)
 
         self.backdrop = Backdrop()
         self.backdrop.ready.connect(self._on_backdrop)
@@ -468,6 +708,9 @@ class SettingsWindow(QtWidgets.QDialog):
         self._request_backdrop(urgent=True)
         self.raise_()
         self.activateWindow()
+        if self._entrance_pending:
+            self._entrance_pending = False
+            play_window_entrance(self)
 
     def closeEvent(self, e):
         self._bd_timer.stop()
@@ -539,7 +782,7 @@ class SettingsWindow(QtWidgets.QDialog):
         body = QtWidgets.QHBoxLayout()
         body.setSpacing(14)
 
-        nav_host = QtWidgets.QWidget(self)
+        nav_host = _SettingsNav(self)
         nav_host.setFixedWidth(174)
         nav = QtWidgets.QVBoxLayout(nav_host)
         nav.setContentsMargins(2, 4, 0, 0)
@@ -559,6 +802,8 @@ class SettingsWindow(QtWidgets.QDialog):
             self._nav_buttons.append(btn)
         nav.addStretch(1)
         self._nav_buttons[0].setChecked(True)
+        nav_host.set_buttons(self._nav_buttons)
+        self._nav_host = nav_host
         body.addWidget(nav_host, 0, Qt.AlignmentFlag.AlignTop)
 
         self.stack = QtWidgets.QStackedWidget(self)
@@ -588,6 +833,7 @@ class SettingsWindow(QtWidgets.QDialog):
 
     def _select_page(self, index: int):
         self.stack.setCurrentIndex(index)
+        self._nav_host.set_index(index)
         if 0 <= index < len(self._nav_defs) and self._nav_defs[index][0] == "update":
             if self.updater.state == "idle":
                 self.updater.check()
@@ -773,6 +1019,7 @@ class SettingsWindow(QtWidgets.QDialog):
         sw.blockSignals(True)
         sw.setChecked(bool(value))
         sw.blockSignals(False)
+        sw.sync_from_checked()
 
     def sync_from_config(self):
         modes = [m for m, _ in THEME_NAMES]

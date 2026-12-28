@@ -210,6 +210,8 @@ class ControlsPage(Page):
 
 # ======================================================================== 窗口切换
 class WinCard(Hoverable):
+    FOCUS_RADIUS = 14.0
+
     closed = QtCore.Signal()
 
     def __init__(self, info: dict, parent=None):
@@ -219,6 +221,7 @@ class WinCard(Hoverable):
         self.pm = QtGui.QPixmap.fromImage(img) if isinstance(img, QtGui.QImage) and not img.isNull() else None
         self.setFixedHeight(54)
         self.setToolTip(f"{info.get('title')}\n{info.get('exe')}")
+        self.setAccessibleName(str(info.get("title") or ""))
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.MiddleButton or (

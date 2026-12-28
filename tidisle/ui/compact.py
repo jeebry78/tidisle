@@ -11,6 +11,7 @@ import time
 from PySide6 import QtCore, QtGui
 
 from .anim import clamp, ease_out
+from .motion import reduced_motion
 from .theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from .widgets import rounded_pixmap
 
@@ -69,6 +70,7 @@ class PetFace:
     # ---------- 状态推进 ----------
     def _step(self, look: QtCore.QPointF, near: bool, s: float):
         now = time.monotonic()
+        quiet = reduced_motion()
         dt = min(0.05, max(0.001, now - self._t))
         self._t = now
         if near and not self._near:
@@ -84,8 +86,11 @@ class PetFace:
         self._m = m
         # 视线
         if not near and abs(look.x()) > 420 * s:
-            tx = math.sin(now * 0.55) * 0.8 + math.sin(now * 1.7) * 0.15
-            ty = math.sin(now * 0.37) * 0.35
+            if quiet:
+                tx, ty = 0.0, 0.0
+            else:
+                tx = math.sin(now * 0.55) * 0.8 + math.sin(now * 1.7) * 0.15
+                ty = math.sin(now * 0.37) * 0.35
         else:
             tx = clamp(look.x() / (90.0 * s), -1, 1)
             ty = clamp(look.y() / (60.0 * s), -1, 1)
@@ -107,7 +112,7 @@ class PetFace:
             gap = 2.4 + (math.sin(now * 12.9898) * 0.5 + 0.5) * 3.2
             self.blink_at = now + gap * (1.6 if self.tired.x > 0.3 else 1.0)
         b = 0.0
-        if self.blink_at <= now < self.blink_at + dur and m in ("default", "pout", "shy", "star"):
+        if not quiet and self.blink_at <= now < self.blink_at + dur and m in ("default", "pout", "shy", "star"):
             b = math.sin((now - self.blink_at) / dur * math.pi)
         return b
 
@@ -137,11 +142,12 @@ class PetFace:
         b = self._step(look, near, s)
         m = getattr(self, "_m", "default")
         now = time.monotonic()
+        quiet = reduced_motion()
         tired = clamp(self.tired.x, 0, 1)
         wide = clamp(self.wide.x, -0.3, 1.0)
         morph = clamp(self.morph.x, 0, 1)
         lx, ly = self.ex.x, self.ey.x
-        bounce = math.sin(now * 16) * 1.6 * s if m == "laugh" else 0.0
+        bounce = math.sin(now * 16) * 1.6 * s if m == "laugh" and not quiet else 0.0
         base_w, base_h, gap = 11.0 * s, 15.0 * s, 15.0 * s
         eye_col = theme.text(0.95 * a)
         glow_col = QtGui.QColor(theme.on_color()) if theme.dark else QtGui.QColor(0, 0, 0, 0)
@@ -179,7 +185,7 @@ class PetFace:
                     p.drawEllipse(r.center(), r.width() * 0.95, r.height() * 0.75 + 3 * s)
                 # 特殊形状：爱心 / 眯眼 ><
                 if m == "love" and morph > 0.05:
-                    pulse = 1.0 + 0.08 * math.sin(now * 7)
+                    pulse = 1.0 + (0.0 if quiet else 0.08 * math.sin(now * 7))
                     p.setPen(Qt.PenStyle.NoPen)
                     hc = QtGui.QColor(pink)
                     hc.setAlphaF(a * morph)
@@ -431,7 +437,8 @@ class CompactView:
         if alpha <= 0.01 or r.width() < 40:
             return
         m = self.mode()
-        fade = ease_out((time.monotonic() - self._mode_t) / 0.28)
+        quiet = reduced_motion()
+        fade = 1.0 if quiet else ease_out((time.monotonic() - self._mode_t) / 0.28)
         a = alpha * fade
         self._peak = self._peak * 0.6 + peak * 0.4
         p.save()
@@ -600,10 +607,15 @@ class CompactView:
         bars_w = 26
         bx = pr.left() - 6 - bars_w
         t = time.monotonic()
+        quiet = reduced_motion()
         pk = clamp(self._peak * 1.6, 0, 1)
         for i in range(4):
-            target = 0.18 + pk * (0.55 + 0.45 * math.sin(t * (7.3 + i * 2.1) + i * 1.7) ** 2)
-            self._bars[i] += (target - self._bars[i]) * 0.35
+            if quiet:
+                target = 0.18 + pk * 0.55
+                self._bars[i] = target
+            else:
+                target = 0.18 + pk * (0.55 + 0.45 * math.sin(t * (7.3 + i * 2.1) + i * 1.7) ** 2)
+                self._bars[i] += (target - self._bars[i]) * 0.35
             h = 4 + 14 * self._bars[i]
             br = QtCore.QRectF(bx + i * 7, cy - h / 2, 3.6, h)
             c = theme.text(0.85 * a)
@@ -623,7 +635,7 @@ class CompactView:
             self._lyr_prev = self._lyr_cur if self._lyr_idx != -2 else ""
             self._lyr_idx, self._lyr_t = idx, t
         self._lyr_cur = text
-        k = ease_out((t - self._lyr_t) / 0.32)
+        k = 1.0 if quiet else ease_out((t - self._lyr_t) / 0.32)
         p.setFont(ui_font(13, W.Medium))
         fm = QtGui.QFontMetrics(p.font())
         full = fm.horizontalAdvance(text)
@@ -641,6 +653,10 @@ class CompactView:
             # 歌词居中显示；歌名 · 歌手靠左
             h_al = Qt.AlignmentFlag.AlignHCenter if line else Qt.AlignmentFlag.AlignLeft
             p.drawText(QtCore.QRectF(tx, r.y(), tw, r.height()), Qt.AlignmentFlag.AlignVCenter | h_al, text)
+        elif quiet:
+            p.drawText(QtCore.QRectF(tx, r.y(), tw, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                       fm.elidedText(text, Qt.TextElideMode.ElideRight, int(tw)))
         else:
             gap = 40
             period = (full + gap) / 34.0      # 34 px/s
@@ -661,7 +677,7 @@ class CompactView:
         act = self.activity or {}
         cy = r.center().y()
         t = act.get("type")
-        enter = ease_out((time.monotonic() - act.get("start", 0)) / 0.35)
+        enter = 1.0 if reduced_motion() else ease_out((time.monotonic() - act.get("start", 0)) / 0.35)
         color = act.get("color")
         # 左侧图标圆
         d = 26

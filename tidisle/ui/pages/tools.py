@@ -18,6 +18,8 @@ Qt = QtCore.Qt
 
 class ClipRow(Hoverable):
     """一条剪贴板记录：点击复制；右侧图钉（置顶）和 X（删除）。"""
+    FOCUS_RADIUS = 18.0
+
     pin_toggled = QtCore.Signal()
     delete_clicked = QtCore.Signal()
 
@@ -28,6 +30,8 @@ class ClipRow(Hoverable):
         th = item.get("thumb")
         self.pm = QtGui.QPixmap.fromImage(th) if isinstance(th, QtGui.QImage) and not th.isNull() else None
         self.setMinimumHeight(150)
+        summary = " ".join(str(item.get("text") or "").split())[:80]
+        self.setAccessibleName(summary or "剪贴板图片")
 
     def resizeEvent(self, e):
         # 接近正方形：高度跟随宽度
@@ -450,6 +454,8 @@ class LevelBar(QtWidgets.QWidget):
 
 class WordRow(Hoverable):
     """单词本的一行：单词【读音】 释义；右侧同步状态与删除。"""
+    FOCUS_RADIUS = 14.0
+
     delete_clicked = QtCore.Signal()
 
     def __init__(self, card, parent=None):
@@ -458,6 +464,7 @@ class WordRow(Hoverable):
         self.setFixedHeight(50)
         self.setMouseTracking(True)
         self._hot = False
+        self.setAccessibleName(str(getattr(card, "word", "") or "单词"))
 
     def _del_rect(self):
         return QtCore.QRectF(self.width() - 32, (self.height() - 26) / 2, 26, 26)
