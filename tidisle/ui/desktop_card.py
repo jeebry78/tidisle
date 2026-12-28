@@ -34,6 +34,8 @@ Qt = QtCore.Qt
 CARD_W = 344
 CARD_H = 388
 PILL_W, PILL_H = 156.0, 42.0
+STRIP_LENGTH = 96.0
+STRIP_DEPTH = 4.0
 BREAK = 64.0
 JOIN = 26.0
 FILLET = 13.0
@@ -401,6 +403,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._orient = Spring(0.0, *Motion.CARD_ORIENT_SPRING, eps=0.001)
         self._liquid_edge: str | None = None
         self._neck_s = Spring(1.0, 520.0, 1.0, 0.01)
+        self._strip_mix = Spring(1.0, *Motion.CARD_STRIP_SPRING, eps=0.0015)
         self._drips: list[dict] = []
         self._anchor = self._load_anchor()
         self._liquid_edge = self.edge
@@ -444,6 +447,7 @@ class DesktopCard(QtWidgets.QWidget):
         self.locks: set[str] = set()
         self._t0 = time.perf_counter()
         self._last = time.perf_counter()
+        self._strip_mix.snap(self._strip_mix_target())
 
         self._progress = Spring(0.0, *Motion.CARD_ENTER_SPRING, eps=0.0015)
         self._timer = QtCore.QTimer(self)
@@ -497,6 +501,38 @@ class DesktopCard(QtWidgets.QWidget):
     def _pill_dims(self, orient: float | None = None):
         o = clamp(self._orient.x if orient is None else float(orient), 0.0, 1.0)
         return lerp(PILL_W, PILL_H, o), lerp(PILL_H, PILL_W, o)
+
+    @property
+    def edge_strip(self) -> bool:
+        """与主灵动岛共用「收起时显示极简细边」设置。"""
+        return bool(cfg.get("island.edge_strip", False))
+
+    def _strip_resting(self) -> bool:
+        return (
+            self.edge_strip
+            and not self.expanded
+            and not self._window_dragging
+            and not self._snapping
+        )
+
+    def _strip_mix_target(self) -> float:
+        return 0.0 if self._strip_resting() else 1.0
+
+    def _sync_strip_mix(self, *, snap: bool = False, kick: bool = True):
+        target = self._strip_mix_target()
+        changed = abs(self._strip_mix.target - target) > 1e-6
+        if snap:
+            self._strip_mix.snap(target)
+        elif changed:
+            self._strip_mix.to(target, *Motion.CARD_STRIP_SPRING)
+        if changed and kick:
+            self._kick()
+
+    def refresh_edge_strip(self):
+        """外观里的极简细边一变更，桌面卡片立即跟着收起/恢复成正常胶囊。"""
+        self._sync_strip_mix()
+        self._kick()
+        self.update()
 
     def _clamp_anchor(self, point: QtCore.QPointF, scr=None, dims=None) -> QtCore.QPointF:
         scr = scr or self._scr
@@ -590,6 +626,29 @@ class DesktopCard(QtWidgets.QWidget):
         pw, ph = self._pill_dims()
         c = self._pill_local.center()
         return QtCore.QRectF(c.x() - pw / 2.0, c.y() - ph / 2.0, pw, ph)
+
+    def _collapsed_dims(self, mix: float | None = None):
+        m = clamp(self._strip_mix.x if mix is None else float(mix), 0.0, 1.0)
+        o = clamp(self._orient.x, 0.0, 1.0)
+        cw, ch = self._pill_dims(o)
+        sw = lerp(STRIP_LENGTH, STRIP_DEPTH, o)
+        sh = lerp(STRIP_DEPTH, STRIP_LENGTH, o)
+        return lerp(sw, cw, m), lerp(sh, ch, m)
+
+    def _collapsed_body_local(self) -> QtCore.QRectF:
+        """收起的实际形状：细边贴在屏幕上；拖动/吸附时是按方向旋转的胶囊。"""
+        w, h = self._collapsed_dims()
+        if self._window_dragging or self._snapping:
+            c = self._pill_local.center()
+            return QtCore.QRectF(c.x() - w / 2.0, c.y() - h / 2.0, w, h)
+        line = self._edge_line(self.edge)
+        if self.edge in ("top", "bottom"):
+            x = self._anchor.x() - w / 2.0
+            y = line if self.edge == "top" else line - h
+        else:
+            y = self._anchor.y() - h / 2.0
+            x = line if self.edge == "left" else line - w
+        return QtCore.QRectF(x, y, w, h).translated(-QtCore.QPointF(self._win_origin))
 
     def _reset_liquid_docked(self, *, clear_drips: bool = False):
         self._liquid_edge = self.edge
@@ -886,7 +945,7 @@ class DesktopCard(QtWidgets.QWidget):
         if self._pill_local.isEmpty() or self._card_local.isEmpty():
             return
         p = clamp(self._progress.x, 0.0, 1.2)
-        a, b = self._pill_rect_local(), self._card_local
+        a, b = self._collapsed_body_local(), self._card_local
         rect = QtCore.QRectF(
             lerp(a.x(), b.x(), p),
             lerp(a.y(), b.y(), p),
@@ -944,8 +1003,9 @@ class DesktopCard(QtWidgets.QWidget):
 
         base_r = lerp(PILL_H / 2.0, RADIUS, smooth(clamp(p, 0.0, 1.0)))
         base_r = min(base_r, rect.width() / 2.0, rect.height() / 2.0)
+        strip_quiet = self._strip_resting()
         path = QtGui.QPainterPath()
-        if self._liquid_edge:
+        if self._liquid_edge and not strip_quiet:
             ne = self._liquid_edge
             line = self._edge_line(ne)
             gap_n = max(0.0, self._body_gap(ne, body_global))
@@ -976,23 +1036,30 @@ class DesktopCard(QtWidgets.QWidget):
 
         # 断开后残留在屏幕边缘、正在缩回的小水滴。
         origin = QtCore.QPointF(self._win_origin)
-        for d in self._drips:
-            e = d["edge"]
-            horiz = e in ("top", "bottom")
-            if horiz:
-                local_line = d["line"] - origin.y()
-                local_c = d["c"] - origin.x()
-            else:
-                local_line = d["line"] - origin.x()
-                local_c = d["c"] - origin.y()
-            dp = drip_path(e, local_line, local_c, max(0.0, d["r"].x))
-            if not dp.isEmpty():
-                path = path.united(dp)
+        if not strip_quiet:
+            for d in self._drips:
+                e = d["edge"]
+                horiz = e in ("top", "bottom")
+                if horiz:
+                    local_line = d["line"] - origin.y()
+                    local_c = d["c"] - origin.x()
+                else:
+                    local_line = d["line"] - origin.x()
+                    local_c = d["c"] - origin.y()
+                dp = drip_path(e, local_line, local_c, max(0.0, d["r"].x))
+                if not dp.isEmpty():
+                    path = path.united(dp)
         path.setFillRule(Qt.FillRule.WindingFill)
         self.path = path
 
     def _inside(self, gp: QtCore.QPoint) -> bool:
         gf = QtCore.QPointF(gp)
+        if self.edge_strip and not self.expanded and not self._window_dragging and not self._snapping:
+            # 极简细边只有 4 像素厚，给悬停留一点容错；实际只展开真正靠近细边的指针。
+            local = gf - QtCore.QPointF(self._win_origin)
+            return self.path.contains(local) or self.path.boundingRect().adjusted(
+                -8, -8, 8, 8
+            ).contains(local)
         if self.expanded or self._progress.x > 0.02:
             return self._target_global.adjusted(-8, -8, 8, 8).contains(gf)
         return self._pill_global.adjusted(-10, -10, 10, 10).contains(gf)
@@ -1002,6 +1069,16 @@ class DesktopCard(QtWidgets.QWidget):
             return
         p = painter(self)
         path = self.path
+        if (
+            self.edge_strip
+            and not self.expanded
+            and not self._window_dragging
+            and not self._snapping
+            and min(self._shape_rect.width(), self._shape_rect.height()) <= STRIP_DEPTH + 0.6
+        ):
+            p.fillPath(path, theme.accent)
+            p.end()
+            return
         lift = 1.0 if not self._window_dragging else 1.35
         sp = path.translated(0, 2.0 if not self._window_dragging else 3.0)
         for width, alpha in ((18, 5), (10, 9), (4, 14)):
@@ -1043,8 +1120,11 @@ class DesktopCard(QtWidgets.QWidget):
             accent.setAlphaF(0.9)
             p.strokePath(path, QtGui.QPen(accent, 2.0))
         pp = clamp(self._progress.x, 0.0, 1.0)
-        if pp < 0.60 and not self._content.isVisible():
+        show_pill = not (self.edge_strip and not self._window_dragging and not self._snapping)
+        if pp < 0.60 and not self._content.isVisible() and show_pill:
             pill_alpha = 1.0 - smooth(clamp(pp / 0.55, 0.0, 1.0))
+            if self._strip_mix.x < 0.999:
+                pill_alpha *= clamp(self._strip_mix.x, 0.0, 1.0)
             self._paint_pill_content(p, pill_alpha)
         p.end()
 
@@ -1132,7 +1212,9 @@ class DesktopCard(QtWidgets.QWidget):
         now = time.perf_counter()
         dt = min(0.05, now - self._last)
         self._last = now
+        self._sync_strip_mix(kick=False)
         self._progress.step(dt)
+        self._strip_mix.step(dt)
         if self._snapping:
             self._step_snap(dt)
         self._neck_s.step(dt)
@@ -1159,11 +1241,17 @@ class DesktopCard(QtWidgets.QWidget):
             or not self._neck_s.rest
             or bool(self._drips)
             or not self._orient.rest
+            or not self._strip_mix.rest
         )
         if active:
             if self._timer.interval() != Motion.FRAME_MS:
                 self._timer.setInterval(Motion.FRAME_MS)
-        elif not reduced_motion() and self._liquid_edge and not self.expanded:
+        elif (
+            not reduced_motion()
+            and self._liquid_edge
+            and not self.expanded
+            and not self._strip_resting()
+        ):
             # 常态下保留低频时钟，让贴边内凹圆角有极轻的"呼吸"；不再为静止卡片跑 60fps。
             if self._timer.interval() != 33:
                 self._timer.setInterval(33)
@@ -1190,6 +1278,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._snap_start_origin = QtCore.QPoint(self.pos())
         self._snap_squash = 0.0
         self._snap_expanded = bool(self.expanded)
+        self._strip_mix.snap(1.0)
         self._orient.to(self._orient_for_edge(edge), *Motion.CARD_ORIENT_SPRING)
         if self._liquid_edge and self._liquid_edge != edge:
             self._break_liquid()
@@ -1284,6 +1373,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._liquid_edge = self.edge
         self._neck_s.snap(1.0)
         self._hover_suppressed = True
+        self._sync_strip_mix(kick=False)
         self._relayout()
         self.setCursor(Qt.CursorShape.ArrowCursor if self.expanded else Qt.CursorShape.OpenHandCursor)
         self.update()
@@ -1355,6 +1445,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._progress.to(1.0, *Motion.CARD_ENTER_SPRING)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self._request_backdrop(urgent=True)
+        self._sync_strip_mix(kick=False)
         self._kick()
 
     def collapse(self):
@@ -1368,6 +1459,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._status_timer.stop()
         self._status.setText(self._default_hint())
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self._sync_strip_mix(kick=False)
         self._kick()
 
     def _reset_status(self):
@@ -1452,6 +1544,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._bd_timer.start()
         self._request_backdrop(urgent=True)
         self.setCursor(Qt.CursorShape.ArrowCursor if self.expanded else Qt.CursorShape.OpenHandCursor)
+        self._sync_strip_mix(snap=True, kick=False)
         self._kick()
 
     def hideEvent(self, e):
@@ -1466,6 +1559,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._hover_since = self._out_since = None
         self._progress.snap(0.0)
         self._content.hide()
+        self._sync_strip_mix(snap=True, kick=False)
         self._orient.snap(self._orient_for_edge(self.edge))
         self._reset_liquid_docked(clear_drips=True)
         self._anchor = self._anchor_from_edge(self.edge, self.pos_frac)
@@ -1522,7 +1616,8 @@ class DesktopCard(QtWidgets.QWidget):
         self._drag_start_origin = QtCore.QPoint(self.pos())
         self._hover_since = self._out_since = None
 
-    def _begin_window_drag(self):
+    def _begin_window_drag(self, global_pos: QtCore.QPoint):
+        was_expanded = self.expanded
         self._window_dragging = True
         self._hover_suppressed = True
         self.locks.add("window")
@@ -1530,6 +1625,25 @@ class DesktopCard(QtWidgets.QWidget):
             QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.ClosedHandCursor)
             self._cursor_overridden = True
         self._hover_since = self._out_since = None
+        if was_expanded:
+            # 像主灵动岛一样：从展开卡片起拖时立即收成胶囊，并让胶囊中心跟着指针出发。
+            self.expanded = False
+            self._progress.to(0.0, *Motion.CARD_EXIT_SPRING)
+            self._content.hide()
+            self._status_timer.stop()
+            self._status.setText(self._default_hint())
+            local_c = self._pill_local.center()
+            origin = QtCore.QPoint(
+                round(global_pos.x() - local_c.x()),
+                round(global_pos.y() - local_c.y()),
+            )
+            self._drag_origin = QtCore.QPoint(global_pos)
+            self._drag_start_origin = origin
+            if origin != self.pos():
+                self.move(origin)
+            self._sync_global_rects()
+            self._request_backdrop(urgent=True)
+        self._sync_strip_mix(kick=False)
         self._kick()
 
     def _sync_global_rects(self):
@@ -1549,7 +1663,9 @@ class DesktopCard(QtWidgets.QWidget):
             threshold = max(4, QtWidgets.QApplication.startDragDistance())
             if delta.manhattanLength() < threshold:
                 return
-            self._begin_window_drag()
+            self._begin_window_drag(QtCore.QPoint(global_pos))
+            # 从展开卡片起拖时会把胶囊中心放到指针下并重置拖动原点，这里要重算增量。
+            delta = global_pos - self._drag_origin
         target = self._drag_start_origin + delta
         if target != self.pos():
             self.move(target)
@@ -1667,6 +1783,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._hover_since = self._out_since = None
         self._progress.snap(0.0)
         self._content.hide()
+        self._sync_strip_mix(snap=True, kick=False)
         self._reset_liquid_docked(clear_drips=True)
         self._relayout()
         if not self.enabled() or self._fs_hidden:

@@ -425,6 +425,11 @@ def main():
 
     desktop_card.settings_requested.connect(lambda: open_settings("card"))
 
+    def set_edge_strip_shared(enabled: bool):
+        """外观里的极简细边同时作用于主灵动岛与桌面卡片胶囊。"""
+        island.set_edge_strip(bool(enabled))
+        desktop_card.refresh_edge_strip()
+
     def build_menu(menu: QtWidgets.QMenu):
         menu.addAction("设置…").triggered.connect(lambda: open_settings())
         menu.addSeparator()
@@ -455,7 +460,7 @@ def main():
         a = menu.addAction("收起时显示极简细边")
         a.setCheckable(True)
         a.setChecked(island.edge_strip)
-        a.triggered.connect(island.set_edge_strip)
+        a.triggered.connect(set_edge_strip_shared)
         a = menu.addAction(("✓  " if island.passthrough() else "    ") + "可穿透")
         a.triggered.connect(lambda: island.set_passthrough(not island.passthrough()))
         a = menu.addAction(("✓  " if island.capture_visible() else "    ") + "参与截图")

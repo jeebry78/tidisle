@@ -11,7 +11,7 @@ from tidisle.core.config import cfg
 from tidisle.services.desktop_card import CardStore
 from tidisle.services.updater import UpdateService
 from tidisle.ui.desktop_card import PILL_H, PILL_W, DesktopCard
-from tidisle.ui.settings_window import SettingsWindow
+from tidisle.ui.settings_window import SettingsWindow, _WrappedLabel
 from tidisle.ui.theme import G
 
 Qt = QtCore.Qt
@@ -44,7 +44,8 @@ class _FakeIsland:
         pass
 
     def set_edge_strip(self, on):
-        pass
+        self.edge_strip = bool(on)
+        cfg.set("island.edge_strip", bool(on), save=False)
 
     def set_passthrough(self, on):
         pass
@@ -107,6 +108,22 @@ class DesktopCardUiTests(unittest.TestCase):
             QTest.qWait(40)
         return card, store, cursor
 
+    def make_settings(self, card, start_page: str = "card"):
+        window = SettingsWindow(
+            _FakeIsland(),
+            [_StubPage("home", "主页")],
+            on_page_toggle=lambda *args: None,
+            on_reload=lambda: None,
+            autostart_enabled=lambda: False,
+            set_autostart=lambda value: None,
+            updater=UpdateService(current_version="1.0.0", can_install=False),
+            desktop_card=card,
+            start_page=start_page,
+        )
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window._nav_host._t.stop)
+        return window
+
     @staticmethod
     def pill_point(card: DesktopCard) -> QtCore.QPoint:
         return card._pill_global.center().toPoint()
@@ -148,7 +165,8 @@ class DesktopCardUiTests(unittest.TestCase):
         cursor[0] = end
         card._drag_release()
         QTest.qWait(80)
-        self.assertTrue(card.expanded)
+        self.assertFalse(card.expanded)
+        self.assertFalse(card._content.isVisible())
         avail = card._scr.availableGeometry()
         self.assertEqual(card.edge, "right")
         self.assertEqual(cfg.get("desktop_card.edge"), "right")
@@ -419,6 +437,113 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertTrue(folder.is_dir())
         self.assertTrue(card._empty.isVisible())
         self.assertFalse(card._scroll.isVisible())
+
+    def test_settings_card_description_is_fully_sized(self):
+        file = self.new_file("设置说明.txt")
+        card, _, _ = self.make_card([file], show=False)
+        window = self.make_settings(card, "card")
+        window.show()
+        QTest.qWait(80)
+        subtitle = next(
+            label for label in window.findChildren(_WrappedLabel)
+            if label.text().startswith("桌面上的液态玻璃小岛")
+        )
+        self.assertGreater(subtitle.width(), 200)
+        self.assertGreaterEqual(subtitle.height(), subtitle.heightForWidth(subtitle.width()))
+        lay = subtitle.parentWidget().layout()
+        widgets = [lay.itemAt(i).widget() for i in range(lay.count()) if lay.itemAt(i).widget() is not None]
+        next_widget = widgets[widgets.index(subtitle) + 1]
+        self.assertLessEqual(subtitle.geometry().bottom(), next_widget.geometry().top() + 1)
+        window.hide()
+
+    def test_appearance_edge_strip_controls_both_capsules(self):
+        file = self.new_file("细边开关.txt")
+        card, _, cursor = self.make_card([file], show=True)
+        card._poll.stop()
+        avail = card._scr.availableGeometry()
+        window = self.make_settings(card, "appearance")
+        self.assertTrue(window.stack.widget(0).isAncestorOf(window.sw_edge))
+        self.assertFalse(window.stack.widget(1).isAncestorOf(window.sw_edge))
+
+        window.sw_edge.setChecked(True)
+        QTest.qWait(90)
+        self.assertTrue(cfg.get("island.edge_strip"))
+        self.assertTrue(card.edge_strip)
+        self.assertTrue(card._strip_resting())
+        self.assertLessEqual(min(card._shape_rect.width(), card._shape_rect.height()), 4.7)
+        strip_rect = card.path.boundingRect().translated(QtCore.QPointF(card._win_origin))
+        self.assertAlmostEqual(strip_rect.center().x(), avail.right() + 1 - 2.0, delta=1.0)
+        self.assertEqual(card._liquid_edge, "right")
+
+        cursor[0] = strip_rect.center().toPoint()
+        card._poll_hover()
+        card._poll_hover()
+        QTest.qWait(90)
+        self.assertTrue(card.expanded)
+        cursor[0] = strip_rect.center().toPoint() + QtCore.QPoint(-600, -100)
+        card._poll_hover()
+        card._poll_hover()
+        QTest.qWait(120)
+        self.assertFalse(card.expanded)
+        self.assertTrue(card._strip_resting())
+        self.assertLessEqual(min(card._shape_rect.width(), card._shape_rect.height()), 4.7)
+
+        window.sw_edge.setChecked(False)
+        QTest.qWait(90)
+        self.assertFalse(cfg.get("island.edge_strip"))
+        self.assertGreater(min(card._shape_rect.width(), card._shape_rect.height()), 30.0)
+
+    def test_strip_drag_restores_capsule_and_settles_back_to_strip(self):
+        file = self.new_file("细边拖动.txt")
+        card, _, cursor = self.make_card([file], show=True)
+        card._poll.stop()
+        cfg.data["island"]["edge_strip"] = True
+        card.refresh_edge_strip()
+        QTest.qWait(60)
+        self.assertTrue(card._strip_resting())
+        strip_rect = card.path.boundingRect().translated(QtCore.QPointF(card._win_origin))
+        press = strip_rect.center().toPoint()
+        end = press + QtCore.QPoint(-80, 0)
+        cursor[0] = press
+        card._drag_press(press)
+        card._drag_move(end)
+        cursor[0] = end
+        QTest.qWait(50)
+        self.assertTrue(card._window_dragging)
+        self.assertFalse(card.expanded)
+        self.assertGreater(min(card._shape_rect.width(), card._shape_rect.height()), 30.0)
+
+        card._drag_release()
+        QTest.qWait(80)
+        self.assertFalse(card._window_dragging)
+        self.assertEqual(card.edge, "right")
+        self.assertTrue(card._strip_resting())
+        self.assertLessEqual(min(card._shape_rect.width(), card._shape_rect.height()), 4.7)
+
+    def test_drag_expanded_card_turns_into_cursor_capsule(self):
+        file = self.new_file("拖拽收起.txt")
+        card, _, cursor = self.make_card([file], show=True)
+        self.hover_in(card, cursor)
+        self.assertTrue(card.expanded)
+        card._poll.stop()
+        press = card._target_global.center().toPoint()
+        end = press + QtCore.QPoint(70, 35)
+        cursor[0] = press
+        card._drag_press(press)
+        cursor[0] = end
+        card._drag_move(end)
+        QTest.qWait(40)
+        self.assertTrue(card._window_dragging)
+        self.assertFalse(card.expanded)
+        self.assertFalse(card._content.isVisible())
+        self.assertAlmostEqual(card._progress.x, 0.0, delta=0.05)
+        self.assertAlmostEqual(card._pill_global.center().x(), end.x(), delta=1.0)
+        self.assertAlmostEqual(card._pill_global.center().y(), end.y(), delta=1.0)
+        self.assertAlmostEqual(card._shape_rect.width(), PILL_H, delta=1.0)
+        card._drag_release()
+        QTest.qWait(40)
+        self.assertFalse(card._window_dragging)
+        self.assertFalse(card.expanded)
 
     def test_settings_card_page_controls_card(self):
         file = self.new_file("设置页文件.txt")

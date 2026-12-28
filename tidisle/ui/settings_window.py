@@ -888,7 +888,9 @@ class SettingsWindow(QtWidgets.QDialog):
         lay.setSpacing(6)
         lay.addWidget(Label(heading, 15.5, W.Bold))
         if subtitle:
-            lay.addWidget(Label(subtitle, 11.5, W.Normal, level=2, wrap=True))
+            # Label(wrap=True) 没有 heightForWidth，长说明会被压成一行并在下一行溢出；
+            # 这里用专门按宽度算高度的多行说明，避免遮挡下面的设置卡片。
+            lay.addWidget(_WrappedLabel(subtitle, 11.5, level=2))
         lay.addSpacing(2)
         self.stack.addWidget(area)
         return area, lay
@@ -909,8 +911,16 @@ class SettingsWindow(QtWidgets.QDialog):
         self.theme_seg = _SegmentedField(["自动", "浅色", "深色", "胭脂", "晴空"], height=30)
         self.theme_seg.setFixedWidth(340)
         self.theme_seg.changed.connect(self._on_theme_changed)
+        self.sw_edge = Switch(bool(self.island.edge_strip))
+        self.sw_edge.toggled.connect(self._on_edge_strip)
         self._add_group(lay, [
             SettingRow(G.SUN, "主题", "自动模式会跟随灵动岛背后的明暗切换", self.theme_seg),
+            SettingRow(
+                G.MONITOR,
+                "收起时显示极简细边",
+                "灵动岛和桌面卡片收起后都只保留屏幕边缘的 4 像素细条",
+                self.sw_edge,
+            ),
         ])
         lay.addStretch(1)
 
@@ -920,8 +930,6 @@ class SettingsWindow(QtWidgets.QDialog):
         self.expand_seg.setFixedWidth(310)
         self.expand_seg.changed.connect(self._on_expand_mode_changed)
 
-        self.sw_edge = Switch(bool(self.island.edge_strip))
-        self.sw_edge.toggled.connect(self._on_edge_strip)
         self.sw_passthrough = Switch(self.island.passthrough())
         self.sw_passthrough.toggled.connect(self._on_passthrough)
         self.sw_capture = Switch(self.island.capture_visible())
@@ -931,7 +939,6 @@ class SettingsWindow(QtWidgets.QDialog):
 
         self._add_group(lay, [
             SettingRow(G.EYE, "展开方式", "长关后双击灵动岛可恢复悬停展开", self.expand_seg),
-            SettingRow(G.MONITOR, "收起时显示极简细边", "收起后只在屏幕边缘保留 4 像素细条", self.sw_edge),
             SettingRow(G.POINTER, "可穿透", "鼠标穿过灵动岛，右键仍可打开菜单", self.sw_passthrough),
             SettingRow(G.IMAGE, "参与截图", "关闭后灵动岛不会出现在截图和录屏中", self.sw_capture),
             SettingRow(G.EYE_OFF, "全屏时隐藏", "游戏或全屏视频时自动隐藏", self.sw_fullscreen),
@@ -954,7 +961,7 @@ class SettingsWindow(QtWidgets.QDialog):
     def _build_card_page(self):
         area, lay = self._make_page(
             "桌面卡片",
-            "桌面上的液态玻璃小岛，平时以小岛形态留在桌面上，鼠标移上去展开成卡片。卡片只保存路径引用，不移动、不删除原文件。",
+            "桌面上的液态玻璃小岛，悬停时展开成卡片；只保存路径引用，不移动、不删除原文件。",
         )
         self.sw_card = Switch(self._card_enabled())
         self.sw_card.toggled.connect(self._on_card_enabled)
@@ -1141,6 +1148,8 @@ class SettingsWindow(QtWidgets.QDialog):
 
     def _on_edge_strip(self, checked: bool):
         self.island.set_edge_strip(bool(checked))
+        if self.desktop_card is not None:
+            self.desktop_card.refresh_edge_strip()
 
     def _on_passthrough(self, checked: bool):
         self.island.set_passthrough(bool(checked))

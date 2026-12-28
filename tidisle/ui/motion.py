@@ -46,6 +46,8 @@ class Motion:
     CARD_SNAP_ALONG_SPRING = (240.0, 0.74)
     # 桌面小岛从横向胶囊翻成竖向胶囊时的弹簧。
     CARD_ORIENT_SPRING = (300.0, 0.72)
+    # 桌面小岛在“4 像素细边”和正常胶囊之间伸缩；拖动时就是靠它长回胶囊。
+    CARD_STRIP_SPRING = (460.0, 0.84)
 
     ENTER_EASING = QtCore.QEasingCurve.Type.OutCubic
     EXIT_EASING = QtCore.QEasingCurve.Type.InCubic
