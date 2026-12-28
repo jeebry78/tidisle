@@ -46,6 +46,8 @@ class Switch(QtWidgets.QAbstractButton, Themed):
         self.setAccessibleName("开关")
         self._shown = Spring(1.0 if checked else 0.0, *Motion.TOGGLE_SPRING)
         self._press = Spring(0.0, *Motion.PRESS_SPRING)
+        self._hover = Spring(0.0, *Motion.HOVER_SPRING)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self._last = time.perf_counter()
         self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self._hook_theme()
@@ -72,6 +74,17 @@ class Switch(QtWidgets.QAbstractButton, Themed):
         self._press.to(0.0)
         self._kick()
 
+    def enterEvent(self, e):
+        self._hover.to(1.0)
+        self._kick()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover.to(0.0)
+        self._press.to(0.0)
+        self._kick()
+        super().leaveEvent(e)
+
     def _kick(self):
         if not self._timer.isActive():
             self._last = time.perf_counter()
@@ -83,8 +96,9 @@ class Switch(QtWidgets.QAbstractButton, Themed):
         self._last = now
         self._shown.step(dt)
         self._press.step(dt)
+        self._hover.step(dt)
         self.update()
-        if self._shown.rest and self._press.rest:
+        if self._shown.rest and self._press.rest and self._hover.rest:
             self._timer.stop()
 
     def paintEvent(self, e):
@@ -99,13 +113,22 @@ class Switch(QtWidgets.QAbstractButton, Themed):
             round(off.blue() + (on.blue() - off.blue()) * t),
             round(off.alpha() + (255 - off.alpha()) * t),
         )
+        hover = clamp(self._hover.x, 0.0, 1.0)
+        if hover > 0.001:
+            f = 0.14 * hover
+            track = QtGui.QColor(
+                round(track.red() + (255 - track.red()) * f),
+                round(track.green() + (255 - track.green()) * f),
+                round(track.blue() + (255 - track.blue()) * f),
+                round(track.alpha() + (255 - track.alpha()) * f),
+            )
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(track)
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         d = r.height() - 4
         travel = r.width() - d - 4
         x = r.left() + 2 + travel * t
-        knob = d * (1.0 - 0.08 * clamp(self._press.x, 0.0, 1.0))
+        knob = d * (1.0 - 0.08 * clamp(self._press.x, 0.0, 1.0) + 0.05 * hover)
         x += (d - knob) / 2
         y = r.top() + 2 + (d - knob) / 2
         p.setBrush(QtGui.QColor(255, 255, 255))

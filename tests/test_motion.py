@@ -164,6 +164,12 @@ class ControlMotionTests(unittest.TestCase):
         self.assertEqual(segmented.index, 1)
         self.assertEqual(changed, [1])
         self.assertEqual(segmented.pos_.x, 1.0)
+        with motion_env("1"):
+            segmented._set_hover(2)
+            self.assertEqual(segmented.hover[2].x, 1.0)
+            self.assertEqual(segmented.hover[1].x, 0.0)
+            segmented._set_hover(-1)
+            self.assertEqual(segmented.hover[2].x, 0.0)
 
         for control in (Switch(), _NavButton(G.GEAR, "系统"), _AccentButton("完成")):
             self.addCleanup(control.deleteLater)
@@ -294,6 +300,26 @@ class ReducedMotionIslandTests(unittest.TestCase):
         self.assertAlmostEqual(island.sh.x, island.sh.target, places=3)
         self.assertEqual(island.timer.interval(), 1000)
         island.timer.stop()
+
+    def test_zero_collapse_delay_collapses_on_first_outside_poll(self):
+        page = Page()
+        page.key = page.title = "home"
+        settings = {
+            "expand_mode": "hover",
+            "hover_expand_ms": 0,
+            "collapse_delay_ms": 0,
+        }
+        with mock.patch.dict(cfg.data, island=settings), mock.patch.object(cfg, "save"):
+            island = Island([page])
+            self.addCleanup(island.deleteLater)
+            self.addCleanup(island.timer.stop)
+            island.expand()
+            self.assertTrue(island.expanded)
+            outside = island.body.center().toPoint() + island._win_origin + QtCore.QPoint(900, 680)
+            with mock.patch.object(QtGui.QCursor, "pos", return_value=outside), \
+                    mock.patch("tidisle.ui.island.user32.GetAsyncKeyState", return_value=0):
+                island._poll_hover()
+            self.assertFalse(island.expanded)
 
 
 if __name__ == "__main__":

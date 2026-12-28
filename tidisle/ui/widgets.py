@@ -575,8 +575,11 @@ class Segmented(QtWidgets.QWidget, Themed):
         self.items = items
         self.index = 0
         self.pos_ = Spring(0, *Motion.SEGMENT_SPRING)
+        self.hover = [Spring(0.0, *Motion.HOVER_SPRING) for _ in items]
+        self._hover_i = -1
         self.setFixedHeight(height)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         if not self.accessibleName():
             self.setAccessibleName("分段选择")
@@ -592,16 +595,49 @@ class Segmented(QtWidgets.QWidget, Themed):
             self.index = i
             self.pos_.to(i)
             self.update()
-            if not self.pos_.rest:
-                self._t.start()
+            self._kick()
             if emit:
                 self.changed.emit(i)
 
+    def _kick(self):
+        if not self._t.isActive() and (not self.pos_.rest or any(not s.rest for s in self.hover)):
+            self._t.start()
+
     def _tick(self):
         self.pos_.step(0.016)
+        for spring in self.hover:
+            spring.step(0.016)
         self.update()
-        if self.pos_.rest:
+        if self.pos_.rest and all(spring.rest for spring in self.hover):
             self._t.stop()
+
+    def _set_hover(self, i: int):
+        if i == self._hover_i:
+            return
+        if self._hover_i >= 0:
+            self.hover[self._hover_i].to(0.0)
+        if 0 <= i < len(self.hover):
+            self.hover[i].to(1.0)
+        self._hover_i = i
+        self._kick()
+        self.update()
+
+    def enterEvent(self, e):
+        pos = self.mapFromGlobal(QtGui.QCursor.pos())
+        if self.rect().contains(pos) and self.items:
+            index = int(clamp(pos.x() / max(1, self.width()), 0, 0.999999) * len(self.items))
+            self._set_hover(index)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._set_hover(-1)
+        super().leaveEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self.items:
+            index = int(clamp(e.position().x() / max(1, self.width()), 0, 0.999999) * len(self.items))
+            self._set_hover(index)
+        super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.MouseButton.LeftButton:
@@ -630,13 +666,23 @@ class Segmented(QtWidgets.QWidget, Themed):
         r = QtCore.QRectF(self.rect())
         n = len(self.items)
         cw = r.width() / n
+        for i in range(n):
+            hover = clamp(self.hover[i].x, 0.0, 1.0)
+            if i != self.index and hover > 0.01:
+                c = theme.hover()
+                c.setAlphaF(c.alphaF() * hover)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(c)
+                hr = QtCore.QRectF(r.x() + cw * i + 2, r.y() + 2, cw - 4, r.height() - 4)
+                p.drawRoundedRect(hr, hr.height() / 2, hr.height() / 2)
         sel = QtCore.QRectF(r.x() + cw * self.pos_.x + 2, r.y() + 2, cw - 4, r.height() - 4)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(theme.active_pill())
         p.drawRoundedRect(sel, sel.height() / 2, sel.height() / 2)
         p.setFont(ui_font(12, W.Medium))
         for i, t in enumerate(self.items):
-            p.setPen(theme.pill_text() if i == self.index else theme.text(0.6))
+            hover = clamp(self.hover[i].x, 0.0, 1.0)
+            p.setPen(theme.pill_text() if i == self.index else theme.text(0.6 + 0.25 * hover))
             p.drawText(QtCore.QRectF(r.x() + cw * i, r.y(), cw, r.height()), Qt.AlignmentFlag.AlignCenter, t)
 
 
