@@ -7,6 +7,7 @@ import sys
 import time
 import traceback
 import winreg
+from pathlib import Path
 from types import SimpleNamespace
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -86,18 +87,32 @@ def _autostart_cmd() -> str:
     pyw = ROOT / "runtime" / "pythonw.exe"
     if pyw.is_file():
         return f'"{pyw}" -B "{ROOT / "run.pyw"}"'
+    # 源码/开发版：直接使用当前正在运行的 Python，避免回退到依赖项目内 .venv 的
+    # tidisle.vbs。开发目录可能使用外部的 runtime，回退到 VBS 会在开机时提示
+    # 找不到运行环境或因编码问题弹出脚本错误。
+    exe = Path(sys.executable)
+    windowless = exe.with_name("pythonw.exe")
+    if windowless.is_file():
+        exe = windowless
+    if exe.is_file():
+        return f'"{exe}" -B "{ROOT / "run.pyw"}"'
     wscript = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "wscript.exe")
     return f'"{wscript}" "{ROOT / "tidisle.vbs"}"'
 
 
 def fix_autostart():
-    """把旧的 .venv / 旧 runtime pythonw 自启命令迁移到当前启动入口。"""
+    """把旧的 .venv / 旧 runtime pythonw / wscript VBS 自启命令迁移到当前启动入口。"""
     cur = _registered_autostart().casefold()
+    if not cur:
+        return
     old_python = str(ROOT / ".venv" / "Scripts" / "pythonw.exe").casefold()
     old_runtime = str(ROOT / "runtime" / "pythonw.exe").casefold()
     script = str(ROOT / "run.pyw").casefold()
+    vbs = str(ROOT / "tidisle.vbs").casefold()
     desired = _autostart_cmd().casefold()
-    if cur != desired and script in cur and (old_python in cur or old_runtime in cur):
+    if cur != desired and (
+        (script in cur and (old_python in cur or old_runtime in cur)) or vbs in cur
+    ):
         try:
             set_autostart(True)
         except OSError:
