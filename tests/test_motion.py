@@ -200,6 +200,23 @@ class ControlMotionTests(unittest.TestCase):
             self.assertFalse(ring.isHidden())
             QtWidgets.QApplication.sendEvent(
                 target,
+                QtGui.QMouseEvent(
+                    QtCore.QEvent.Type.MouseButtonPress,
+                    QtCore.QPointF(2, 2),
+                    QtCore.QPointF(2, 2),
+                    QtCore.Qt.MouseButton.LeftButton,
+                    QtCore.Qt.MouseButton.LeftButton,
+                    QtCore.Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            self.assertTrue(ring.isHidden())
+            # 再模拟一次键盘聚焦后失焦
+            QtWidgets.QApplication.sendEvent(
+                target,
+                QtGui.QFocusEvent(QtCore.QEvent.Type.FocusIn, QtCore.Qt.FocusReason.TabFocusReason),
+            )
+            QtWidgets.QApplication.sendEvent(
+                target,
                 QtGui.QFocusEvent(QtCore.QEvent.Type.FocusOut, QtCore.Qt.FocusReason.TabFocusReason),
             )
             self.assertTrue(ring.isHidden())
@@ -232,6 +249,8 @@ class ControlMotionTests(unittest.TestCase):
         nav.leaveEvent(QtCore.QEvent(QtCore.QEvent.Type.Leave))
         self.assertEqual(nav._hover_i, -1)
         self.assertEqual(nav.hover[0].x, 0.0)
+        gear = nav.add_right_button(G.GEAR, "设置", lambda: None)
+        self.assertEqual(gear.focusPolicy(), QtCore.Qt.FocusPolicy.NoFocus)
 
 
 class SettingsMotionTests(unittest.TestCase):

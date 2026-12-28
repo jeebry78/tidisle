@@ -48,6 +48,9 @@ class NavBar(QtWidgets.QWidget):
 
     def add_right_button(self, glyph: str, tip: str, cb) -> IconButton:
         b = IconButton(glyph, 30, 13, tip, self)
+        # 齿轮等右侧按钮只做鼠标入口；灵动岛顶部导航不参与 Tab 顺序，
+        # 避免鼠标使用时意外留下键盘焦点环。
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         b.clicked.connect(cb)
         self.right_buttons.append(b)
         self._place_right()

@@ -56,6 +56,10 @@ class FocusRing(QtWidgets.QWidget):
             elif kind == QtCore.QEvent.Type.FocusOut:
                 self._keyboard_focus = False
                 self._sync()
+            elif kind == QtCore.QEvent.Type.MouseButtonPress:
+                # 已经带键盘焦点环时再用鼠标操作，不再保留蓝圈。
+                self._keyboard_focus = False
+                self._sync()
             elif kind == QtCore.QEvent.Type.Resize:
                 self.setGeometry(self._target.rect())
         return False
