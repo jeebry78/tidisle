@@ -784,6 +784,12 @@ class DockTests(unittest.TestCase):
         self.assertEqual(launcher.add_paths([str(document)], allow_any=True), 1)
         self.assertEqual(len(cfg.get("launcher")), 4)
 
+    def test_dock_stays_on_desktop_layer_below_normal_windows(self):
+        dock, _, _ = self.make_dock(auto_hide=False)
+        flags = dock.windowFlags()
+        self.assertTrue(flags & Qt.WindowType.WindowStaysOnBottomHint)
+        self.assertFalse(flags & Qt.WindowType.WindowStaysOnTopHint)
+
 
 if __name__ == "__main__":
     unittest.main()

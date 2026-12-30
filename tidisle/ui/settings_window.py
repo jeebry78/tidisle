@@ -1012,8 +1012,8 @@ class SettingsWindow(QtWidgets.QDialog):
             SettingRow(G.IMAGE, "参与截图", "关闭后灵动岛不会出现在截图和录屏中", self.sw_capture),
             SettingRow(
                 G.EYE_OFF,
-                "全屏时隐藏",
-                "铺满屏幕时隐藏桌面卡片和 Dock；全屏游戏/无边框全屏时连灵动岛一起隐藏",
+                "全屏时隐藏灵动岛",
+                "全屏游戏、无边框全屏时隐藏灵动岛；桌面卡片和 Dock 固定在桌面底层，会被其他窗口自然盖住",
                 self.sw_fullscreen,
             ),
             SettingRow(

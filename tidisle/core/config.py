@@ -44,7 +44,7 @@ DEFAULTS: dict = {
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
         "hidden_pages": [],         # 隐藏的导航页
         "theme": "auto",            # auto / light / dark
-        "hide_fullscreen": False,      # True = 窗口铺满屏幕时隐藏卡片/Dock；全屏游戏/无边框全屏时连灵动岛一起隐藏
+        "hide_fullscreen": False,      # True = 全屏游戏/无边框全屏时隐藏灵动岛；卡片/Dock 固定在桌面底层
         "hover_expand_ms": 120,
         "collapse_delay_ms": 180,
         "exclude_from_capture": False,  # False = 灵动岛出现在截图 / 录屏里（取背景时只临时排除自己）

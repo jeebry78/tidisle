@@ -382,7 +382,7 @@ class DesktopCard(QtWidgets.QWidget):
             None,
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.Tool
-            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowStaysOnBottomHint
             | Qt.WindowType.NoDropShadowWindowHint,
         )
         self.setWindowTitle("Tidisle 桌面卡片")

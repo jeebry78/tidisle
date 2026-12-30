@@ -670,6 +670,12 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertIn(str(extra), store.items)
         self.assertEqual(window.card_count_label.text(), "已保存 2 项")
 
+    def test_card_stays_on_desktop_layer_below_normal_windows(self):
+        card, _, _ = self.make_card([], show=False)
+        flags = card.windowFlags()
+        self.assertTrue(flags & Qt.WindowType.WindowStaysOnBottomHint)
+        self.assertFalse(flags & Qt.WindowType.WindowStaysOnTopHint)
+
 
 if __name__ == "__main__":
     unittest.main()
