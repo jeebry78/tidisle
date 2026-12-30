@@ -630,6 +630,62 @@ class DesktopCardUiTests(unittest.TestCase):
         self.assertFalse(card._window_dragging)
         self.assertFalse(card.expanded)
 
+    def test_drag_from_expanded_state_keeps_mouse_grab_after_content_hides(self):
+        card, _, cursor = self.make_card([], show=True)
+        card._poll.stop()
+        card.expand()
+        QTest.qWait(120)
+        self.assertTrue(card.expanded)
+        press = card._target_global.center().toPoint()
+        first = press + QtCore.QPoint(40, 20)
+        cursor[0] = first
+        card._drag_press(press)
+        card._drag_move(first)
+        self.assertTrue(card._window_dragging)
+        self.assertFalse(card.expanded)
+        self.assertFalse(card._content.isVisible())
+        self.assertTrue(card._mouse_grabbed)
+        self.assertIs(QtWidgets.QWidget.mouseGrabber(), card)
+
+        end = press + QtCore.QPoint(90, 50)
+        cursor[0] = end
+        card._drag_move(end)
+        self.assertAlmostEqual(card._pill_global.center().x(), end.x(), delta=1.5)
+        self.assertAlmostEqual(card._pill_global.center().y(), end.y(), delta=1.5)
+        card._drag_release()
+        self.assertFalse(card._mouse_grabbed)
+        self.assertIsNone(QtWidgets.QWidget.mouseGrabber())
+
+    def test_hover_expands_when_pointer_moves_onto_card_during_snap(self):
+        file = self.new_file("吸附后悬停.txt")
+        card, _, cursor = self.make_card([file], show=True)
+        card._poll.stop()
+        avail = card._scr.availableGeometry()
+        with mock.patch.dict(os.environ, {"TIDISLE_REDUCED_MOTION": "0"}):
+            press = card._pill_global.center().toPoint()
+            end = QtCore.QPoint(avail.left() + 120, avail.top() + avail.height() // 2 + 60)
+            cursor[0] = press
+            card._drag_press(press)
+            card._drag_move(end)
+            cursor[0] = end
+            card._drag_release()
+            self.assertTrue(card._snapping)
+
+            # 指针在吸附过程中离开卡片，抑制解除；随后移到卡片最终落点。
+            cursor[0] = QtCore.QPoint(avail.right() - 5, avail.top() + 5)
+            card._poll_hover()
+            self.assertFalse(card._hover_suppressed)
+            cursor[0] = card._snap_final_anchor.toPoint()
+            card._poll_hover()
+            self.assertFalse(card.expanded)
+
+            card._finish_snap_now()
+            self.assertFalse(card._hover_suppressed)
+            cursor[0] = card._pill_global.center().toPoint()
+            card._poll_hover()
+            card._poll_hover()
+            self.assertTrue(card.expanded)
+
     def test_settings_card_page_controls_card(self):
         file = self.new_file("设置页文件.txt")
         card, store, _ = self.make_card([file], show=False)

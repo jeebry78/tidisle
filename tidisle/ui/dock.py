@@ -177,7 +177,6 @@ class Dock(QtWidgets.QWidget):
         self._running_fn = running_fn or (lambda: set())
         self._cursor = cursor_fn or (lambda: QtGui.QCursor.pos())
         self._scr = screen or QtGui.QGuiApplication.primaryScreen()
-        self._fs_hidden = False
         self._entries: list[_DockEntry] = []
         self._mag: list[Spring] = []
         self._hover_i = -1
@@ -372,7 +371,7 @@ class Dock(QtWidgets.QWidget):
             self._switch_screen(chosen)
         self._rebuild_entries()
         self._layout()
-        if not self.enabled() or self._fs_hidden:
+        if not self.enabled():
             self.hide()
             self.update()
             return
@@ -406,20 +405,6 @@ class Dock(QtWidgets.QWidget):
             self._poll_cursor()
         self._kick()
         self.update()
-
-    def set_fullscreen_hidden(self, hidden: bool):
-        if hidden == self._fs_hidden:
-            return
-        self._fs_hidden = bool(hidden)
-        if hidden:
-            self.hide()
-        elif self.enabled():
-            self.show()
-            self._apply_noactivate()
-            self._running_at = 0.0
-            self._poll_cursor()
-            self._request_backdrop(urgent=True)
-            self._kick()
 
     def _apply_noactivate(self):
         if user32 is None:
@@ -562,7 +547,7 @@ class Dock(QtWidgets.QWidget):
             self.update()
 
     def _poll_cursor(self):
-        if not self.isVisible() or self._fs_hidden or not self.enabled():
+        if not self.isVisible() or not self.enabled():
             self._set_hover(-1)
             self._hide_since = None
             return
@@ -948,7 +933,7 @@ class Dock(QtWidgets.QWidget):
         self._kick()
 
     def _kick(self):
-        if not self.isVisible() or self._fs_hidden:
+        if not self.isVisible():
             return
         if not self._anim.isActive():
             self._last = time.perf_counter()
@@ -972,7 +957,7 @@ class Dock(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ 绘制与毛玻璃
     def _request_backdrop(self, urgent: bool = False):
-        if not self.isVisible() or self._fs_hidden or self._scr is None:
+        if not self.isVisible() or self._scr is None:
             return
         if self._hidden_handle() and self._reveal.target < 0.5:
             # 隐藏时只画底部提示条，不需要玻璃底；真正滑出时再立即抓取。

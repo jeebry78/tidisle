@@ -408,10 +408,10 @@ class DesktopCard(QtWidgets.QWidget):
         self._anchor = self._load_anchor()
         self._liquid_edge = self.edge
         self.expanded = False
-        self._fs_hidden = False
         self._drag_active = False
         self._window_dragging = False
         self._drag_candidate = False
+        self._mouse_grabbed = False
         self._drag_origin = QtCore.QPoint(0, 0)
         self._drag_start_origin = QtCore.QPoint(0, 0)
         self._last_drag_pos = QtCore.QPoint(0, 0)
@@ -1376,7 +1376,6 @@ class DesktopCard(QtWidgets.QWidget):
         self._orient.snap(self._orient_for_edge(self.edge))
         self._liquid_edge = self.edge
         self._neck_s.snap(1.0)
-        self._hover_suppressed = True
         self._sync_strip_mix(kick=False)
         self._relayout()
         self.setCursor(Qt.CursorShape.ArrowCursor if self.expanded else Qt.CursorShape.OpenHandCursor)
@@ -1393,7 +1392,7 @@ class DesktopCard(QtWidgets.QWidget):
         return bool(QtWidgets.QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
 
     def _poll_hover(self):
-        if not self.isVisible() or self._fs_hidden or not self.enabled():
+        if not self.isVisible() or not self.enabled():
             self._hover_since = self._out_since = None
             return
         try:
@@ -1438,7 +1437,7 @@ class DesktopCard(QtWidgets.QWidget):
                     self.collapse()
 
     def expand(self):
-        if self._fs_hidden or not self.enabled() or self._window_dragging:
+        if not self.enabled() or self._window_dragging:
             return
         if self.expanded:
             self._kick()
@@ -1477,7 +1476,7 @@ class DesktopCard(QtWidgets.QWidget):
 
     # ------------------------------------------------------------------ 背景截图
     def _request_backdrop(self, urgent: bool = False):
-        if not self.isVisible() or self._fs_hidden or self._scr is None:
+        if not self.isVisible() or self._scr is None:
             return
         self._win_origin = self.mapToGlobal(QtCore.QPoint(0, 0))
         grect = QtCore.QRect(self._win_origin, self.size()).adjusted(-120, -120, 120, 120)
@@ -1581,28 +1580,16 @@ class DesktopCard(QtWidgets.QWidget):
     def set_enabled(self, on: bool):
         cfg.set("desktop_card.enabled", bool(on))
         if on:
-            if not self._fs_hidden:
-                self._relayout()
-                self.show()
-                self._apply_noactivate()
+            self._relayout()
+            self.show()
+            self._apply_noactivate()
         else:
             self.collapse()
             self.hide()
 
-    def set_fullscreen_hidden(self, hidden: bool):
-        if hidden == self._fs_hidden:
-            return
-        self._fs_hidden = bool(hidden)
-        if hidden:
-            self.collapse()
-            self.hide()
-        elif self.enabled():
-            self.show()
-            self._kick()
-
     # ------------------------------------------------------------------ 自由拖动
     def _can_start_window_drag(self, global_pos: QtCore.QPoint) -> bool:
-        if self._fs_hidden or not self.enabled():
+        if not self.enabled():
             return False
         if self._drag_active or any(lock in self.locks for lock in ("dialog", "menu", "drag", "snap")):
             return False
@@ -1625,6 +1612,11 @@ class DesktopCard(QtWidgets.QWidget):
         self._window_dragging = True
         self._hover_suppressed = True
         self.locks.add("window")
+        if not self._mouse_grabbed and self.isVisible():
+            # 展开态的拖动由标题栏子控件发起；后面会隐藏内容层，必须由卡片窗口
+            # 接管鼠标抓取，否则隐藏标题栏后鼠标移动/松开事件就再也到不了这里。
+            self.grabMouse()
+            self._mouse_grabbed = True
         if not self._cursor_overridden:
             QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.ClosedHandCursor)
             self._cursor_overridden = True
@@ -1732,6 +1724,9 @@ class DesktopCard(QtWidgets.QWidget):
         if self._cursor_overridden:
             QtWidgets.QApplication.restoreOverrideCursor()
             self._cursor_overridden = False
+        if self._mouse_grabbed:
+            self.releaseMouse()
+            self._mouse_grabbed = False
         self.locks.discard("window")
         self._kick()
         self.update()
@@ -1752,6 +1747,9 @@ class DesktopCard(QtWidgets.QWidget):
             except Exception:  # noqa: BLE001
                 pass
             self._cursor_overridden = False
+        if self._mouse_grabbed:
+            self.releaseMouse()
+            self._mouse_grabbed = False
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
@@ -1790,7 +1788,7 @@ class DesktopCard(QtWidgets.QWidget):
         self._sync_strip_mix(snap=True, kick=False)
         self._reset_liquid_docked(clear_drips=True)
         self._relayout()
-        if not self.enabled() or self._fs_hidden:
+        if not self.enabled():
             self.hide()
         else:
             self.show()
