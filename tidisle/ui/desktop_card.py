@@ -58,6 +58,11 @@ if os.name == "nt":
     user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
     user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
 else:  # pragma: no cover - 项目只发布 Windows 版本
     user32 = None
 
@@ -1586,6 +1591,39 @@ class DesktopCard(QtWidgets.QWidget):
         else:
             self.collapse()
             self.hide()
+
+    def is_dragging_or_snapping(self) -> bool:
+        """教程用：卡片正在被拖动或吸附动画尚未结束。"""
+        return bool(self._window_dragging or self._snapping)
+
+    def tutorial_pill_rect(self) -> QtCore.QRectF:
+        """教程高亮：桌面卡片收起时的胶囊位置（全局逻辑坐标）。"""
+        if not self.enabled():
+            return QtCore.QRectF()
+        return QtCore.QRectF(self._pill_global)
+
+    def tutorial_drag_rect(self) -> QtCore.QRectF:
+        """教程高亮：展开时指向标题栏，收起时指向胶囊。"""
+        if self.expanded and self._header.isVisible():
+            return QtCore.QRectF(
+                self._header.mapToGlobal(QtCore.QPoint(0, 0)),
+                QtCore.QSizeF(self._header.size()),
+            )
+        return self.tutorial_pill_rect()
+
+    def set_tutorial_raised(self, raised: bool):
+        """仅教程期间临时提到最前，教程结束立刻放回桌面最底层。"""
+        if user32 is None or not self.isVisible():
+            return
+        try:
+            user32.SetWindowPos(
+                int(self.winId()),
+                ctypes.c_void_p(-1 if raised else 1),   # HWND_TOPMOST / HWND_BOTTOM
+                0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0010,                # NOSIZE | NOMOVE | NOACTIVATE
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------ 自由拖动
     def _can_start_window_drag(self, global_pos: QtCore.QPoint) -> bool:

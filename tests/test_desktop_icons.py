@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest import mock
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 from PySide6.QtTest import QTest
 
 from test_dock import _FakeIsland, _StubPage
@@ -58,10 +58,50 @@ class DesktopIconsLogicTests(unittest.TestCase):
                     service, "_find_desktop_windows", return_value=(111, 222, 333)
                 ), \
                 mock.patch.object(service, "_point_hits_icon", return_value=False) as hit, \
-                mock.patch.object(service, "_send_toggle") as toggle:
+                mock.patch.object(service, "_send_toggle", return_value=True) as toggle:
             service._on_double_click(100, 100)
         toggle.assert_called_once_with(111)
         hit.assert_called_once_with(222, 100, 100)
+
+    def test_double_click_emits_gesture_signal(self):
+        service = self.make_service()
+        clicks = []
+        service.double_clicked.connect(clicks.append)
+        with self.enabled(), \
+                mock.patch.object(mod, "_u", _FakeU()), \
+                mock.patch.object(mod, "_class_name", lambda hwnd: "WorkerW"), \
+                mock.patch.object(
+                    service, "_find_desktop_windows", return_value=(111, 222, 333)
+                ), \
+                mock.patch.object(service, "_point_hits_icon", return_value=False), \
+                mock.patch.object(service, "_send_toggle", return_value=True):
+            service._on_double_click(100, 100)
+        self.assertEqual(clicks, [True])
+
+    def test_blank_desktop_rect_finds_uncovered_area(self):
+        service = self.make_service()
+        with self.enabled(), \
+                mock.patch.object(mod, "_u", _FakeU()), \
+                mock.patch.object(mod, "_class_name", lambda hwnd: "WorkerW"), \
+                mock.patch.object(
+                    service, "_find_desktop_windows", return_value=(111, 222, 333)
+                ), \
+                mock.patch.object(service, "_point_hits_icon", return_value=False):
+            rect = service.blank_desktop_rect(QtCore.QRect(0, 0, 1000, 800), 400, 200)
+        self.assertTrue(rect.isValid())
+        self.assertTrue(QtCore.QRect(0, 0, 1000, 800).contains(rect))
+        self.assertEqual((rect.width(), rect.height()), (400, 200))
+
+    def test_blank_desktop_rect_skips_covered_desktop(self):
+        service = self.make_service()
+        with self.enabled(), \
+                mock.patch.object(mod, "_u", _FakeU()), \
+                mock.patch.object(mod, "_class_name", lambda hwnd: "Chrome_WidgetWin_1"), \
+                mock.patch.object(
+                    service, "_find_desktop_windows", return_value=(111, 222, 333)
+                ):
+            rect = service.blank_desktop_rect(QtCore.QRect(0, 0, 1000, 800), 400, 200)
+        self.assertTrue(rect.isEmpty())
 
     def test_double_click_on_desktop_icon_is_not_intercepted(self):
         service = self.make_service()

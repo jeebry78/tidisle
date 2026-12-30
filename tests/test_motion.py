@@ -330,6 +330,54 @@ class ReducedMotionIslandTests(unittest.TestCase):
         self.addCleanup(island.timer.stop)
         return island
 
+    def test_reset_position_moves_island_to_top_center(self):
+        island = self.make_island()
+        island.edge = "right"
+        island.pos_frac = 0.2
+        island.mode = "anchored"
+        island._update_geometry(force=True)
+        island.reset_position()
+        avail = island._avail()
+        center = island.body.center() + QtCore.QPointF(island._win_origin)
+        self.assertEqual(island.edge, "top")
+        self.assertAlmostEqual(island.pos_frac, 0.5)
+        self.assertAlmostEqual(center.x(), avail.left() + avail.width() / 2, delta=1.0)
+        self.assertAlmostEqual(island.body.top() + island._win_origin.y(), avail.top(), delta=1.0)
+        self.assertEqual(cfg.get("island.edge"), "top")
+        self.assertAlmostEqual(cfg.get("island.pos"), 0.5)
+
+    def test_wheel_switches_compact_view_even_when_expanded(self):
+        island = self.make_island()
+        island.expanded = True
+        got = []
+        island.wheel_compact.connect(got.append)
+
+        class WheelEvent:
+            @staticmethod
+            def angleDelta():
+                return QtCore.QPoint(0, 120)
+
+        island.wheelEvent(WheelEvent())
+        self.assertEqual(got, [1])
+
+    def test_wheel_over_expanded_nav_switches_compact_view(self):
+        island = self.make_island()
+        island.expand()
+        got = []
+        island.wheel_compact.connect(got.append)
+
+        class WheelEvent:
+            @staticmethod
+            def angleDelta():
+                return QtCore.QPoint(0, 120)
+
+            @staticmethod
+            def accept():
+                pass
+
+        island.nav.wheelEvent(WheelEvent())
+        self.assertEqual(got, [1])
+
     def test_expand_spring_is_slower_but_still_liquid(self):
         island = self.make_island()
         with motion_env("0"):

@@ -124,6 +124,7 @@ class DesktopIconsService(QtCore.QObject):
     """双击桌面空白处切换桌面图标显示。"""
 
     changed = QtCore.Signal(bool)
+    double_clicked = QtCore.Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -332,6 +333,68 @@ class DesktopIconsService(QtCore.QObject):
             return bool(hidden)
         return self.toggle_icons()
 
+    def blank_desktop_rect(
+        self,
+        bounds: QtCore.QRect,
+        width: int = 460,
+        height: int = 230,
+        margin: int = 24,
+    ) -> QtCore.QRect:
+        """在 bounds 内找一块完整落在桌面背景、且不压住图标的空白区域。
+
+        仅供教程高亮建议落点；找不到（桌面被窗口遮挡等）时返回空矩形。
+        """
+        if _u is None or bounds.width() < 200 or bounds.height() < 140:
+            return QtCore.QRect()
+        w = max(120, min(int(width), bounds.width() - 2 * margin - 16))
+        h = max(90, min(int(height), bounds.height() - 2 * margin - 16))
+        left = bounds.left() + margin + w // 2
+        top = bounds.top() + margin + h // 2
+        right = bounds.right() - margin - w // 2
+        bottom = bounds.bottom() - margin - h // 2
+        if right < left or bottom < top:
+            return QtCore.QRect()
+        defview, listview, _root = self._find_desktop_windows()
+        if not defview:
+            return QtCore.QRect()
+        try:
+            icons_visible = bool(listview and _u.IsWindowVisible(listview))
+        except Exception:  # noqa: BLE001
+            icons_visible = False
+        step_x = max(56, w // 3)
+        step_y = max(48, h // 3)
+        xs = list(range(left, right + 1, step_x))
+        ys = list(range(top, bottom + 1, step_y))
+        if xs and xs[-1] != right:
+            xs.append(right)
+        if ys and ys[-1] != bottom:
+            ys.append(bottom)
+        cx0, cy0 = bounds.center().x(), bounds.center().y()
+        candidates = sorted(
+            ((x, y) for y in ys for x in xs),
+            key=lambda p: (p[0] - cx0) ** 2 + (p[1] - cy0) ** 2,
+        )
+        offsets = (
+            (0.0, 0.0),
+            (-0.42, -0.42),
+            (0.42, -0.42),
+            (-0.42, 0.42),
+            (0.42, 0.42),
+        )
+        for cx, cy in candidates:
+            blank = True
+            for fx, fy in offsets:
+                x, y = int(cx + w * fx), int(cy + h * fy)
+                if not point_on_desktop(x, y):
+                    blank = False
+                    break
+                if icons_visible and self._point_hits_icon(listview, x, y):
+                    blank = False
+                    break
+            if blank:
+                return QtCore.QRect(int(cx - w / 2), int(cy - h / 2), w, h)
+        return QtCore.QRect()
+
     def _send_toggle(self, defview) -> bool | None:
         before = self.icons_hidden()
         try:
@@ -362,4 +425,6 @@ class DesktopIconsService(QtCore.QObject):
                     return
         except Exception:  # noqa: BLE001
             return
-        self._send_toggle(defview)
+        after = self._send_toggle(defview)
+        if after is not None:
+            self.double_clicked.emit(bool(after))

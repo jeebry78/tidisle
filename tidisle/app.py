@@ -171,6 +171,7 @@ def main():
     app.setWindowIcon(app_icon())
     theme.set_mode(cfg.get("island.theme", "auto"))
     ctx = SimpleNamespace()
+    tutorial_win = None
     ctx.media = MediaService()
     ctx.audio = AudioService()
     ctx.brightness = BrightnessService()
@@ -237,6 +238,12 @@ def main():
         )
 
     desktop_icons.changed.connect(on_desktop_icons_changed)
+
+    def on_desktop_double_clicked(_hidden: bool):
+        if tutorial_win is not None:
+            tutorial_win.note_desktop_icons()
+
+    desktop_icons.double_clicked.connect(on_desktop_double_clicked)
 
     # ---------------- 媒体 ----------------
     media_st = {"key": None, "lyr": None, "prev_view": None, "playing": False}
@@ -314,6 +321,8 @@ def main():
         v = compact.cycle_view(d)
         cfg.set("island.compact_view", v)
         island._kick()
+        if tutorial_win is not None:
+            tutorial_win.note_wheel()
     island.wheel_compact.connect(on_wheel)
     ctx.brightness.changed.connect(P["ctl"].set_brightness)
     ctx.radio.changed.connect(P["ctl"].set_radio)
@@ -453,6 +462,79 @@ def main():
     settings_win = None
     update_dialog = None
 
+    def open_tutorial(*, manual: bool = False):
+        nonlocal tutorial_win
+        if tutorial_win is not None:
+            tutorial_win.show()
+            tutorial_win.raise_()
+            if manual:
+                tutorial_win.activateWindow()
+            return
+        from .ui.tutorial import TutorialWindow
+
+        state = {
+            "island_expanded": lambda: bool(island.expanded),
+            "card_expanded": lambda: bool(desktop_card.expanded),
+            "card_dragging": lambda: bool(desktop_card.is_dragging_or_snapping()),
+            "dock_hover": lambda: bool(dock.has_hovered_icon()),
+            "settings_open": lambda: bool(settings_win is not None and settings_win.isVisible()),
+        }
+        desktop_spot = {"rect": QtCore.QRectF(), "next": 0.0}
+
+        def desktop_blank_rect():
+            """给教程一个当前确实能点到桌面空白处的建议区域。"""
+            if not desktop_icons.double_click_enabled():
+                desktop_spot["rect"] = QtCore.QRectF()
+                return QtCore.QRectF()
+            if not desktop_spot["rect"].isEmpty():
+                return QtCore.QRectF(desktop_spot["rect"])
+            now = time.monotonic()
+            if now < desktop_spot["next"]:
+                return QtCore.QRectF()
+            desktop_spot["next"] = now + 0.7
+            scr = getattr(island, "scr", None) or QtGui.QGuiApplication.primaryScreen()
+            if scr is None:
+                return QtCore.QRectF()
+            rect = desktop_icons.blank_desktop_rect(scr.availableGeometry())
+            if rect.isValid() and not rect.isEmpty():
+                desktop_spot["rect"] = QtCore.QRectF(rect)
+                return QtCore.QRectF(desktop_spot["rect"])
+            return QtCore.QRectF()
+
+        targets = {
+            "island": island.tutorial_pill_rect,
+            "wheel": island.tutorial_pill_rect,
+            "card": desktop_card.tutorial_pill_rect,
+            "drag": desktop_card.tutorial_drag_rect,
+            "dock": dock.tutorial_target_rect,
+            "desktop_icons": desktop_blank_rect,
+            "settings": island.tutorial_settings_rect,
+        }
+
+        def focus_tutorial_layer(key):
+            desktop_card.set_tutorial_raised(key == "card")
+            dock.set_tutorial_raised(key == "dock")
+
+        win = TutorialWindow(
+            state,
+            targets=targets,
+            layer_focus=focus_tutorial_layer,
+            screen=getattr(island, "scr", None),
+        )
+        tutorial_win = win
+
+        def cleanup(*_):
+            nonlocal tutorial_win
+            if tutorial_win is win:
+                tutorial_win = None
+            cfg.set("tutorial.seen", True)
+
+        win.tutorial_closed.connect(cleanup)
+        win.show()
+        win.raise_()
+        if manual:
+            win.activateWindow()
+
     def open_settings(start_page: str | None = None):
         nonlocal settings_win
         if settings_win is not None:
@@ -479,6 +561,7 @@ def main():
             start_page=start_page,
         )
         settings_win = win
+        win.tutorial_requested.connect(lambda: open_tutorial(manual=True))
 
         def cleanup(*_):
             nonlocal settings_win
@@ -495,6 +578,7 @@ def main():
 
     def build_menu(menu: QtWidgets.QMenu):
         menu.addAction("设置…").triggered.connect(lambda: open_settings())
+        menu.addAction("新手教程…").triggered.connect(lambda: open_tutorial(manual=True))
         menu.addSeparator()
         pm = menu.addMenu("显示页面")
         for page in pages:
@@ -767,7 +851,25 @@ def main():
             traceback.print_exc()
     fs_timer.start()
 
+    def maybe_show_tutorial():
+        if tutorial_win is not None or cfg.get("tutorial.seen", False):
+            return
+        try:
+            if ctx.windows.foreground_is_fullscreen(int(island.winId())):
+                QtCore.QTimer.singleShot(3000, maybe_show_tutorial)
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        open_tutorial(manual=False)
+
+    QtCore.QTimer.singleShot(1400, maybe_show_tutorial)
+
     def shutdown():
+        try:
+            if tutorial_win is not None:
+                tutorial_win.close()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             desktop_card.close()
         except Exception:  # noqa: BLE001

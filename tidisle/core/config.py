@@ -168,6 +168,9 @@ DEFAULTS: dict = {
         "accelerate": True,        # 检查或下载 GitHub 更新时自动尝试加速镜像
         "mirrors": [],             # 自定义加速前缀（https://.../）；留空使用内置镜像列表
     },
+    "tutorial": {
+        "seen": False,             # 完成或关闭过新手教程后不再自动弹出
+    },
     "launcher": default_launcher_items(),
 }
 

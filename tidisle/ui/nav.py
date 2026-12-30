@@ -27,6 +27,7 @@ LONG_PRESS_MS = 380
 class NavBar(QtWidgets.QWidget):
     changed = QtCore.Signal(str)
     drag_requested = QtCore.Signal(QtCore.QPoint)
+    wheel_requested = QtCore.Signal(int)
 
     def __init__(self, items: list[tuple[str, str, str]], parent=None, height: int = 36):
         super().__init__(parent)
@@ -198,8 +199,13 @@ class NavBar(QtWidgets.QWidget):
             self.drag_requested.emit(QtGui.QCursor.pos())
 
     def wheelEvent(self, e):
-        d = -1 if e.angleDelta().y() > 0 else 1
-        self.set_current(self.items[int(clamp(self.index + d, 0, len(self.items) - 1))][0], emit=True)
+        # 滚轮交给灵动岛统一处理：展开 / 收起时都能切换小岛视图，不再翻页。
+        delta = e.angleDelta().y()
+        if not delta:
+            e.ignore()
+            return
+        self.wheel_requested.emit(1 if delta > 0 else -1)
+        e.accept()
 
     # --- 绘制 ---
     def paintEvent(self, e):

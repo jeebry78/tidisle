@@ -50,6 +50,11 @@ if os.name == "nt":
     user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
     user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
 else:  # pragma: no cover - 项目只发布 Windows 版本
     user32 = None
 
@@ -527,6 +532,33 @@ class Dock(QtWidgets.QWidget):
             spring.to(target, *Motion.DOCK_MAG_SPRING)
         self._kick()
         self.update()
+
+    def has_hovered_icon(self) -> bool:
+        """教程用：鼠标当前是否指向某个 Dock 图标。"""
+        return self._hover_i >= 0
+
+    def tutorial_target_rect(self) -> QtCore.QRectF:
+        """教程高亮：Dock 滑出时是本体，自动隐藏时是最底部的唤出区域。"""
+        if self._scr is None or not self.enabled():
+            return QtCore.QRectF()
+        if self.isVisible() and self._reveal.x > 0.5:
+            body = self._visible_body().translated(QtCore.QPointF(self._win_origin))
+            return body.intersected(QtCore.QRectF(self._scr.geometry()))
+        return QtCore.QRectF(self._hot_zone())
+
+    def set_tutorial_raised(self, raised: bool):
+        """仅教程期间临时提到最前，教程结束立刻放回桌面最底层。"""
+        if user32 is None or not self.isVisible():
+            return
+        try:
+            user32.SetWindowPos(
+                int(self.winId()),
+                ctypes.c_void_p(-1 if raised else 1),   # HWND_TOPMOST / HWND_BOTTOM
+                0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0010,                # NOSIZE | NOMOVE | NOACTIVATE
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def _refresh_running(self, force: bool = False):
         now = time.monotonic()

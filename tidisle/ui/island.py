@@ -116,7 +116,7 @@ class _RightClickHook:
                 sg = isl.scr.geometry()
                 lx = sg.x() + (info.pt.x - sg.x()) / dpr
                 ly = sg.y() + (info.pt.y - sg.y()) / dpr
-                if isl.isVisible() and not isl.expanded and isl._inside(QtCore.QPoint(round(lx), round(ly))):
+                if isl.isVisible() and isl._inside(QtCore.QPoint(round(lx), round(ly))):
                     delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value
                     QtCore.QTimer.singleShot(0, lambda d=delta: isl.wheel_compact.emit(1 if d > 0 else -1))
                     return 1
@@ -291,6 +291,7 @@ class Island(QtWidgets.QWidget):
         self._place_nav()
         self.nav.changed.connect(self.show_page)
         self.nav.drag_requested.connect(self.begin_drag)
+        self.nav.wheel_requested.connect(self.wheel_compact.emit)
         self.content.hide()
         self.veil = _Veil(self)
         self._opacity: QtWidgets.QGraphicsOpacityEffect | None = None
@@ -395,6 +396,30 @@ class Island(QtWidgets.QWidget):
         cfg.set("island.edge_strip", enabled)
         self.poke.snap(0)
         self._kick()
+
+    def reset_position(self):
+        """把灵动岛恢复到当前屏幕顶部正中间并保存位置。"""
+        if self.mode == "drag":
+            QtWidgets.QApplication.restoreOverrideCursor()
+        self.edge = "top"
+        self.pos_frac = 0.5
+        self.mode = "anchored"
+        self.neck_edge = "top"
+        self.neck_s.snap(1.0)
+        self.drips.clear()
+        self.gap.snap(0.0)
+        self._place_nav()
+        self._update_geometry(force=True)
+        if self.expanded:
+            w, h = self.target_size()
+            self.content.setGeometry(self._content_rect(w, h))
+        screens = QtGui.QGuiApplication.screens()
+        cfg.set("island.edge", "top", save=False)
+        cfg.set("island.pos", 0.5, save=False)
+        cfg.set("island.screen_name", self.scr.name(), save=False)
+        cfg.set("island.screen", screens.index(self.scr) if self.scr in screens else 0)
+        self._kick()
+        self.update()
 
     def expand(self, page: str | None = None):
         if self.mode != "anchored" or self._fs_hidden:
@@ -1321,8 +1346,7 @@ class Island(QtWidgets.QWidget):
         self.pin_changed.emit(bool(on))
 
     def wheelEvent(self, e):
-        if not self.expanded:
-            self.wheel_compact.emit(1 if e.angleDelta().y() > 0 else -1)
+        self.wheel_compact.emit(1 if e.angleDelta().y() > 0 else -1)
 
     # ================================================================ 焦点（输入框需要键盘）
     def request_focus(self):
@@ -1415,6 +1439,26 @@ class Island(QtWidgets.QWidget):
         else:
             self.show()
             self._kick()
+
+    def tutorial_pill_rect(self) -> QtCore.QRectF:
+        """教程高亮：收起态小岛在屏幕上的逻辑坐标区域（展开时也指向小岛落点）。"""
+        if self.mode != "anchored":
+            if self.body.isEmpty():
+                return QtCore.QRectF()
+            return self.body.translated(QtCore.QPointF(self._win_origin))
+        w, h = self.compact.size_hint()
+        center = self._center_on_edge(self.edge, self._anchor_along(w, h), 0, w, h)
+        return QtCore.QRectF(center.x() - w / 2.0, center.y() - h / 2.0, w, h)
+
+    def tutorial_settings_rect(self) -> QtCore.QRectF:
+        """教程高亮：展开时的设置齿轮；收起时高亮灵动岛本体。"""
+        if self.expanded and self.nav.isVisible() and self.nav.right_buttons:
+            button = self.nav.right_buttons[0]
+            return QtCore.QRectF(
+                button.mapToGlobal(QtCore.QPoint(0, 0)),
+                QtCore.QSizeF(button.size()),
+            )
+        return self.tutorial_pill_rect()
 
     def closeEvent(self, e):
         hwnd = int(self.winId())

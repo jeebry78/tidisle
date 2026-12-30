@@ -706,6 +706,8 @@ class _TitleBar(QtWidgets.QWidget):
 class SettingsWindow(QtWidgets.QDialog):
     """Tidisle 独立设置窗口；改动即时生效。"""
 
+    tutorial_requested = QtCore.Signal()
+
     WINDOW_W = 950
     WINDOW_H = 680
     CARD_MARGIN = 14
@@ -919,6 +921,10 @@ class SettingsWindow(QtWidgets.QDialog):
         footer.setContentsMargins(2, 2, 2, 0)
         footer.addWidget(Label("Tidisle · MIT License", 11, W.Normal, level=3))
         footer.addStretch(1)
+        self.btn_tutorial = PillButton("新手教程", "", self, height=34)
+        self.btn_tutorial.clicked.connect(self.tutorial_requested.emit)
+        footer.addWidget(self.btn_tutorial)
+        footer.addSpacing(8)
         done = _AccentButton("完成", G.CHECK)
         done.clicked.connect(self.accept)
         footer.addWidget(done)
@@ -1005,6 +1011,8 @@ class SettingsWindow(QtWidgets.QDialog):
         self.sw_fullscreen.toggled.connect(self._on_fullscreen_changed)
         self.sw_edge = Switch(bool(self.island.edge_strip))
         self.sw_edge.toggled.connect(self._on_edge_strip)
+        self.btn_island_reset = PillButton("恢复默认位置", G.REFRESH, parent=self, height=30)
+        self.btn_island_reset.clicked.connect(self._reset_island_position)
 
         self._add_group(lay, [
             SettingRow(G.EYE, "展开方式", "长关后双击灵动岛可恢复悬停展开", self.expand_seg),
@@ -1021,6 +1029,12 @@ class SettingsWindow(QtWidgets.QDialog):
                 "收起时显示极简细边",
                 "收起后主灵动岛只在屏幕边缘保留 4 像素细条",
                 self.sw_edge,
+            ),
+            SettingRow(
+                G.POINTER,
+                "位置",
+                "把灵动岛移回当前屏幕顶部正中间",
+                self.btn_island_reset,
             ),
         ])
         lay.addStretch(1)
@@ -1620,6 +1634,11 @@ class SettingsWindow(QtWidgets.QDialog):
 
     def _on_auto_check_toggled(self, checked: bool):
         cfg.set("update.auto_check", bool(checked))
+
+    def _reset_island_position(self):
+        reset = getattr(self.island, "reset_position", None)
+        if callable(reset):
+            reset()
         if checked and self.updater.state in ("idle", "up_to_date", "not_published", "error"):
             self.updater.check()
 
