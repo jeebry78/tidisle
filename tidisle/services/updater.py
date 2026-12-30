@@ -17,12 +17,14 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent import futures as _futures
 from pathlib import Path
+from typing import Callable, Iterable
 
 import httpx
 from PySide6 import QtCore
 
-from ..core.config import ROOT
+from ..core.config import ROOT, cfg
 from ..version import __version__
 
 UPDATE_OWNER = "jeebry78"
@@ -33,6 +35,28 @@ LATEST_RELEASE_API = f"https://api.github.com/repos/{UPDATE_OWNER}/{UPDATE_REPO}
 USER_AGENT = f"Tidisle/{__version__}"
 CHECKSUM_ASSET = "SHA256SUMS.txt"
 UPDATE_TEMP_DIR = "TidisleUpdate"
+PROBE_BYTES = 64 * 1024
+PROBE_TIMEOUT = 8.0
+
+# 只作为下载线路使用：它们不参与签名/校验，安装包最终必须匹配 GitHub API 的 digest。
+ASSET_MIRRORS = (
+    "https://edgeone.gh-proxy.org/",
+    "https://gh.monlor.com/",
+    "https://fastgit.cc/",
+    "https://gh-proxy.org/",
+    "https://gh-proxy.com/",
+    "https://ghproxy.monkeyray.net/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+    "https://wget.la/",
+)
+# 已确认这些入口能转发 api.github.com 的 releases/latest JSON。
+API_MIRRORS = (
+    "https://edgeone.gh-proxy.org/",
+    "https://gh-proxy.org/",
+    "https://gh-proxy.com/",
+    "https://wget.la/",
+)
 
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
 
@@ -45,6 +69,10 @@ class UpdateError(Exception):
         self.state = state
 
 
+class _DownloadCancelled(Exception):
+    pass
+
+
 def parse_version(text: str | None) -> tuple[int, int, int] | None:
     match = _VERSION_RE.match(str(text or "").strip())
     if not match:
@@ -54,6 +82,61 @@ def parse_version(text: str | None) -> tuple[int, int, int] | None:
 
 def installer_filename(version: str) -> str:
     return f"tidisle-{version}-windows-x64-setup.exe"
+
+
+def _normalise_mirror(value) -> str | None:
+    text = str(value or "").strip()
+    if not text.lower().startswith("https://"):
+        return None
+    return text.rstrip("/") + "/"
+
+
+def mirror_prefixes(*, api: bool = False) -> list[str]:
+    """加速镜像前缀；可在 config.json 用 update.mirrors / update.accelerate 覆盖。"""
+    try:
+        enabled = bool(cfg.get("update.accelerate", True))
+        configured = cfg.get("update.mirrors")
+    except Exception:  # noqa: BLE001
+        enabled, configured = True, None
+    if not enabled:
+        return []
+    defaults = API_MIRRORS if api else ASSET_MIRRORS
+    raw = configured if isinstance(configured, (list, tuple)) and configured else defaults
+    result: list[str] = []
+    for value in raw:
+        prefix = _normalise_mirror(value)
+        if prefix and prefix not in result:
+            result.append(prefix)
+    return result
+
+
+def mirrored_urls(url: str, *, api: bool = False, mirrors: Iterable[str] | None = None) -> list[str]:
+    """GitHub URL 的候选下载地址：官方地址在前，随后是镜像前缀版本。"""
+    text = str(url or "").strip()
+    if not text:
+        return []
+    result = [text]
+    low = text.lower()
+    if not low.startswith(("https://github.com/", "https://api.github.com/")):
+        return result
+    prefixes = list(mirrors) if mirrors is not None else mirror_prefixes(api=api)
+    for value in prefixes:
+        prefix = _normalise_mirror(value)
+        if prefix:
+            candidate = prefix + text
+            if candidate not in result:
+                result.append(candidate)
+    return result
+
+
+def asset_sha256(asset: dict | None) -> str | None:
+    """读取 GitHub Releases API 的资产摘要（sha256:<hex>）。"""
+    if not isinstance(asset, dict):
+        return None
+    digest = str(asset.get("digest") or "").strip().lower()
+    if digest.startswith("sha256:"):
+        digest = digest[7:]
+    return digest if re.fullmatch(r"[0-9a-f]{64}", digest) else None
 
 
 def select_assets(release: dict, version: str) -> tuple[dict | None, dict | None]:
@@ -73,6 +156,38 @@ def select_assets(release: dict, version: str) -> tuple[dict | None, dict | None
             checksum = asset
             break
     return installer, checksum
+
+
+def _release_result(release: dict, current_version: str) -> dict:
+    """把 GitHub Releases API 的 JSON 转成检查结果（不发起网络请求）。"""
+    tag_version = parse_version(release.get("tag_name"))
+    current = parse_version(current_version)
+    if tag_version is None:
+        raise UpdateError("无法识别最新发布版本号")
+    if current is None:
+        raise UpdateError("当前版本号格式无效")
+    if tag_version <= current:
+        return {"ok": True, "latest": ".".join(str(part) for part in tag_version)}
+
+    version = ".".join(str(part) for part in tag_version)
+    installer, checksum = select_assets(release, version)
+    digest = asset_sha256(installer)
+    published = str(release.get("published_at") or "")
+    info = {
+        "version": version,
+        "tag": str(release.get("tag_name") or f"v{version}"),
+        "name": str(release.get("name") or f"Tidisle v{version}"),
+        "notes": str(release.get("body") or ""),
+        "published_at": published,
+        "date": published[:10],
+        "html_url": str(release.get("html_url") or RELEASES_URL),
+        "installer": installer,
+        "checksum": checksum,
+        "sha256": digest or "",
+        "installable": bool(installer and (checksum or digest)),
+        "size": int(installer.get("size") or 0) if installer else 0,
+    }
+    return {"ok": True, "info": info}
 
 
 def parse_checksums(text: str) -> dict[str, str]:
@@ -155,13 +270,94 @@ def _client(timeout, headers: dict | None = None) -> httpx.Client:
     return httpx.Client(**kwargs)
 
 
+def _looks_like_executable(data: bytes) -> bool:
+    return data[:2] == b"MZ"
+
+
+def _probe_source(
+    url: str,
+    validator: Callable[[bytes], bool] | None,
+    timeout: float = PROBE_TIMEOUT,
+) -> float | None:
+    """读取前 64KB 测首包耗时；成功返回秒数，不可用返回 None。"""
+    started = time.monotonic()
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Range": f"bytes=0-{PROBE_BYTES - 1}",
+        "Accept-Encoding": "identity",
+    }
+    try:
+        with _client(httpx.Timeout(timeout, connect=min(4.0, timeout)), headers=headers) as client:
+            with client.stream("GET", url) as response:
+                if response.status_code not in (200, 206):
+                    return None
+                data = bytearray()
+                for chunk in response.iter_bytes(chunk_size=16384):
+                    data.extend(chunk)
+                    if len(data) >= PROBE_BYTES:
+                        break
+                if not data:
+                    return None
+                sample = bytes(data)
+                if validator is not None and not validator(sample):
+                    return None
+                return time.monotonic() - started
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _fastest_source(
+    sources: list[str],
+    validator: Callable[[bytes], bool] | None = None,
+    timeout: float = PROBE_TIMEOUT,
+) -> str | None:
+    """并发测速候选线路，返回首个通过校验的线路；只有一个候选时不额外探测。"""
+    if not sources:
+        return None
+    if len(sources) == 1:
+        return sources[0]
+    pool = _futures.ThreadPoolExecutor(max_workers=min(8, len(sources)))
+    pending = {pool.submit(_probe_source, url, validator, timeout): url for url in sources}
+    try:
+        for future in _futures.as_completed(pending):
+            try:
+                if future.result() is not None:
+                    return pending[future]
+            except Exception:  # noqa: BLE001
+                continue
+    finally:
+        for future in pending:
+            future.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
+    return None
+
+
+def _source_candidates(sources: list[str], primary: str | None) -> list[str]:
+    """主线路优先，其余镜像在前、官方直连最后，用于主线路失败时换源。"""
+    order = [primary] if primary else []
+    for url in list(sources[1:]) + list(sources[:1]):
+        if url not in order:
+            order.append(url)
+    return order
+
+
+def _is_rate_limit_response(response) -> bool:
+    return (
+        response.status_code == 403
+        and (
+            response.headers.get("X-RateLimit-Remaining") == "0"
+            or "rate limit" in response.text.lower()
+        )
+    )
+
+
 def _network_message(exc: Exception) -> str:
     if isinstance(exc, httpx.HTTPStatusError):
         return f"服务器返回 HTTP {exc.response.status_code}"
     if isinstance(exc, httpx.TimeoutException):
         return "网络请求超时，请稍后重试"
     if isinstance(exc, httpx.TransportError):
-        return "无法连接 GitHub，请检查网络或代理"
+        return "无法连接 GitHub 或下载通道，请检查网络或代理"
     return str(exc) or exc.__class__.__name__
 
 
@@ -245,50 +441,75 @@ class UpdateService(QtCore.QObject):
         else:
             self._checked.emit(result)
 
-    def _fetch_latest(self) -> dict:
+    def _request_release_json(self) -> dict | None:
         headers = {
             "User-Agent": USER_AGENT,
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        timeout = httpx.Timeout(18.0, connect=8.0)
-        with _client(timeout, headers=headers) as client:
-            response = client.get(LATEST_RELEASE_API)
+        timeout = httpx.Timeout(10.0, connect=4.0)
+        first_error: Exception | None = None
+        direct_rate_limited = False
+        try:
+            with _client(timeout, headers=headers) as client:
+                response = client.get(LATEST_RELEASE_API)
             if response.status_code == 404:
-                return {"ok": True, "not_published": True}
-            if response.status_code == 403:
-                if response.headers.get("X-RateLimit-Remaining") == "0" or "rate limit" in response.text.lower():
-                    raise UpdateError("GitHub API 请求过于频繁，请稍后再试")
-            response.raise_for_status()
-            release = response.json()
-        if not isinstance(release, dict):
-            raise UpdateError("GitHub 返回了无法识别的发布信息")
-        tag_version = parse_version(release.get("tag_name"))
-        current = parse_version(self.current_version)
-        if tag_version is None:
-            raise UpdateError("无法识别最新发布版本号")
-        if current is None:
-            raise UpdateError("当前版本号格式无效")
-        if tag_version <= current:
-            return {"ok": True, "latest": ".".join(str(part) for part in tag_version)}
+                return None
+            if _is_rate_limit_response(response):
+                direct_rate_limited = True
+                first_error = UpdateError("GitHub API 请求过于频繁，请稍后再试")
+            else:
+                response.raise_for_status()
+                try:
+                    release = response.json()
+                except ValueError as exc:
+                    raise UpdateError("GitHub 返回了无法识别的发布信息") from exc
+                if not isinstance(release, dict):
+                    raise UpdateError("GitHub 返回了无法识别的发布信息")
+                return release
+        except Exception as exc:  # noqa: BLE001
+            first_error = exc
 
-        version = ".".join(str(part) for part in tag_version)
-        installer, checksum = select_assets(release, version)
-        published = str(release.get("published_at") or "")
-        info = {
-            "version": version,
-            "tag": str(release.get("tag_name") or f"v{version}"),
-            "name": str(release.get("name") or f"Tidisle v{version}"),
-            "notes": str(release.get("body") or ""),
-            "published_at": published,
-            "date": published[:10],
-            "html_url": str(release.get("html_url") or RELEASES_URL),
-            "installer": installer,
-            "checksum": checksum,
-            "installable": bool(installer and checksum),
-            "size": int(installer.get("size") or 0) if installer else 0,
-        }
-        return {"ok": True, "info": info}
+        # 国内直连 api.github.com 可能超时，逐级尝试可用的 API 加速镜像。
+        mirror_urls = mirrored_urls(LATEST_RELEASE_API, api=True)[1:]
+        if mirror_urls:
+            def fetch(url: str):
+                with _client(timeout, headers=headers) as client:
+                    response = client.get(url)
+                if _is_rate_limit_response(response):
+                    raise UpdateError("GitHub API 请求过于频繁，请稍后再试")
+                response.raise_for_status()
+                try:
+                    release = response.json()
+                except ValueError as exc:
+                    raise UpdateError("GitHub 返回了无法识别的发布信息") from exc
+                if not isinstance(release, dict):
+                    raise UpdateError("GitHub 返回了无法识别的发布信息")
+                return release
+
+            pool = _futures.ThreadPoolExecutor(max_workers=min(4, len(mirror_urls)))
+            pending = [pool.submit(fetch, url) for url in mirror_urls]
+            try:
+                for future in _futures.as_completed(pending):
+                    try:
+                        return future.result()
+                    except Exception:  # noqa: BLE001
+                        continue
+            finally:
+                for future in pending:
+                    future.cancel()
+                pool.shutdown(wait=False, cancel_futures=True)
+        if direct_rate_limited:
+            raise UpdateError("GitHub API 请求过于频繁，请稍后再试")
+        if first_error is not None:
+            raise first_error
+        raise UpdateError("无法获取 GitHub 发布信息")
+
+    def _fetch_latest(self) -> dict:
+        release = self._request_release_json()
+        if release is None:
+            return {"ok": True, "not_published": True}
+        return _release_result(release, self.current_version)
 
     def _on_checked(self, result: dict):
         if not result.get("ok"):
@@ -336,6 +557,62 @@ class UpdateService(QtCore.QObject):
         self.changed.emit()
         return True
 
+    def _fetch_checksum(self, checksum_asset: dict, installer_name: str) -> str:
+        """旧版 API 没有 digest 时，从官方/镜像读取 SHA256SUMS.txt。"""
+        if not checksum_asset.get("browser_download_url"):
+            raise UpdateError("发布包不完整，缺少 SHA256SUMS.txt")
+        sources = mirrored_urls(checksum_asset["browser_download_url"])
+
+        def valid(data: bytes) -> bool:
+            return bool(
+                parse_checksums(data.decode("utf-8", "replace")).get(installer_name.lower())
+            )
+
+        ordered = _source_candidates(sources, _fastest_source(sources, valid))
+        errors: list[Exception] = []
+        timeout = httpx.Timeout(10.0, connect=4.0)
+        for url in ordered:
+            if self._cancel.is_set():
+                raise _DownloadCancelled()
+            try:
+                with _client(timeout, headers={"User-Agent": USER_AGENT}) as client:
+                    response = client.get(url)
+                    response.raise_for_status()
+                    expected = parse_checksums(response.text).get(installer_name.lower())
+                    if not expected:
+                        raise UpdateError("SHA256SUMS.txt 中没有安装包的校验值")
+                    return expected
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+        if errors:
+            raise errors[-1]
+        raise UpdateError("无法获取安装包校验值")
+
+    def _download_from(self, url: str, part: Path, info: dict) -> int:
+        timeout = httpx.Timeout(connect=8.0, read=30.0, write=30.0, pool=15.0)
+        headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "identity"}
+        with _client(timeout, headers=headers) as client:
+            with client.stream("GET", url) as response:
+                response.raise_for_status()
+                try:
+                    total = int(response.headers.get("Content-Length") or info.get("size") or 0)
+                except (TypeError, ValueError):
+                    total = 0
+                done = 0
+                last_emit = 0.0
+                with open(part, "wb") as stream:
+                    for chunk in response.iter_bytes(chunk_size=256 * 1024):
+                        if self._cancel.is_set():
+                            raise _DownloadCancelled()
+                        stream.write(chunk)
+                        done += len(chunk)
+                        now = time.monotonic()
+                        if now - last_emit >= 0.1:
+                            self._progress.emit({"done": done, "total": total})
+                            last_emit = now
+                self._progress.emit({"done": done, "total": total})
+                return done
+
     def _download_worker(self, info: dict):
         installer = info.get("installer") or {}
         checksum_asset = info.get("checksum") or {}
@@ -344,50 +621,48 @@ class UpdateService(QtCore.QObject):
         part = update_dir / (name + ".part")
         final = update_dir / name
         try:
-            if not installer.get("browser_download_url") or not checksum_asset.get("browser_download_url"):
-                raise UpdateError("发布包不完整，缺少安装包或 SHA256SUMS.txt")
+            if not installer.get("browser_download_url"):
+                raise UpdateError("发布包不完整，缺少安装包")
             update_dir.mkdir(parents=True, exist_ok=True)
             part.unlink(missing_ok=True)
-            timeout = httpx.Timeout(connect=15.0, read=60.0, write=30.0, pool=15.0)
-            with _client(timeout) as client:
+            expected = str(info.get("sha256") or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", expected):
+                expected = self._fetch_checksum(checksum_asset, name)
+
+            sources = mirrored_urls(installer["browser_download_url"])
+            ordered = _source_candidates(sources, _fastest_source(sources, _looks_like_executable))
+            errors: list[Exception] = []
+            for url in ordered:
                 if self._cancel.is_set():
                     part.unlink(missing_ok=True)
                     self._downloaded.emit({"ok": False, "cancelled": True})
                     return
-                response = client.get(checksum_asset["browser_download_url"])
-                response.raise_for_status()
-                expected = parse_checksums(response.text).get(name.lower())
-                if not expected:
-                    raise UpdateError("SHA256SUMS.txt 中没有安装包的校验值")
-                with client.stream("GET", installer["browser_download_url"]) as response:
-                    response.raise_for_status()
-                    try:
-                        total = int(response.headers.get("Content-Length") or info.get("size") or 0)
-                    except (TypeError, ValueError):
-                        total = 0
-                    done = 0
-                    last_emit = 0.0
-                    with open(part, "wb") as stream:
-                        for chunk in response.iter_bytes(chunk_size=256 * 1024):
-                            if self._cancel.is_set():
-                                part.unlink(missing_ok=True)
-                                self._downloaded.emit({"ok": False, "cancelled": True})
-                                return
-                            stream.write(chunk)
-                            done += len(chunk)
-                            now = time.monotonic()
-                            if now - last_emit >= 0.1:
-                                self._progress.emit({"done": done, "total": total})
-                                last_emit = now
-                self._progress.emit({"done": done, "total": total})
-            if self._cancel.is_set():
-                part.unlink(missing_ok=True)
-                self._downloaded.emit({"ok": False, "cancelled": True})
+                try:
+                    done = self._download_from(url, part, info)
+                    expected_size = int(info.get("size") or 0)
+                    if expected_size > 0 and done != expected_size:
+                        raise UpdateError("下载文件大小不匹配，可能被中断")
+                    if not verify_sha256(part, expected):
+                        raise UpdateError("安装包 SHA-256 校验失败，已删除下载文件")
+                except _DownloadCancelled:
+                    part.unlink(missing_ok=True)
+                    self._downloaded.emit({"ok": False, "cancelled": True})
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    part.unlink(missing_ok=True)
+                    errors.append(exc)
+                    continue
+                os.replace(part, final)
+                self._downloaded.emit({
+                    "ok": True, "path": str(final), "version": info.get("version", ""),
+                })
                 return
-            if not verify_sha256(part, expected):
-                raise UpdateError("安装包 SHA-256 校验失败，已删除下载文件")
-            os.replace(part, final)
-            self._downloaded.emit({"ok": True, "path": str(final), "version": info.get("version", "")})
+            if errors:
+                raise errors[-1]
+            raise UpdateError("没有可用的下载源")
+        except _DownloadCancelled:
+            part.unlink(missing_ok=True)
+            self._downloaded.emit({"ok": False, "cancelled": True})
         except UpdateError as exc:
             part.unlink(missing_ok=True)
             self._downloaded.emit({"ok": False, "message": str(exc)})

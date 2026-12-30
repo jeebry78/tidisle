@@ -1,6 +1,7 @@
 import hashlib
 import ssl
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,7 +17,14 @@ from tidisle.core.changelog import (
 )
 from tidisle.services.updater import (
     UpdateService,
+    _fastest_source,
+    _looks_like_executable,
+    _release_result,
+    _source_candidates,
+    asset_sha256,
     installer_filename,
+    mirrored_urls,
+    mirror_prefixes,
     parse_checksums,
     parse_version,
     select_assets,
@@ -88,6 +96,92 @@ class UpdaterHelpersTests(unittest.TestCase):
         self.assertIsInstance(kwargs["verify"], ssl.SSLContext)
         self.assertEqual(kwargs["verify"].verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(kwargs["verify"].check_hostname)
+
+    def test_mirrored_urls_only_wrap_https_github_addresses(self):
+        asset = "https://github.com/jeebry78/tidisle/releases/download/v1.0.1/app.exe"
+        self.assertEqual(
+            mirrored_urls(asset, mirrors=["https://gh-proxy.com", "http://bad.example/", "https://gh-proxy.com/"]),
+            [asset, "https://gh-proxy.com/" + asset],
+        )
+        self.assertEqual(
+            mirrored_urls("https://example.com/app.exe", mirrors=["https://gh-proxy.com/"]),
+            ["https://example.com/app.exe"],
+        )
+        api = "https://api.github.com/repos/jeebry78/tidisle/releases/latest"
+        self.assertEqual(
+            mirrored_urls(api, mirrors=["https://gh-proxy.com/"]),
+            [api, "https://gh-proxy.com/" + api],
+        )
+
+    def test_mirror_prefixes_respect_config(self):
+        def fake_get(key, default=None):
+            values = {"update.accelerate": False, "update.mirrors": None}
+            return values.get(key, default)
+
+        with mock.patch.object(updater_module.cfg, "get", side_effect=fake_get):
+            self.assertEqual(mirror_prefixes(), [])
+
+        def custom_get(key, default=None):
+            values = {
+                "update.accelerate": True,
+                "update.mirrors": ["https://custom.example", "http://insecure.example/"],
+            }
+            return values.get(key, default)
+
+        with mock.patch.object(updater_module.cfg, "get", side_effect=custom_get):
+            self.assertEqual(mirror_prefixes(), ["https://custom.example/"])
+
+    def test_asset_digest_parsing(self):
+        digest = "A" * 64
+        self.assertEqual(asset_sha256({"digest": "sha256:" + digest}), digest.lower())
+        self.assertIsNone(asset_sha256({"digest": "sha256:1234"}))
+        self.assertIsNone(asset_sha256({}))
+        self.assertIsNone(asset_sha256(None))
+
+    def test_release_with_api_digest_needs_no_checksum_asset(self):
+        data = release("1.0.1")
+        installer = data["assets"][0]
+        installer["digest"] = "sha256:" + "a" * 64
+        data["assets"] = [installer]
+        info = _release_result(data, "1.0.0")["info"]
+        self.assertTrue(info["installable"])
+        self.assertEqual(info["sha256"], "a" * 64)
+        self.assertIsNone(info["checksum"])
+
+        data = release("1.0.1")
+        data["assets"] = [data["assets"][0]]
+        info = _release_result(data, "1.0.0")["info"]
+        self.assertFalse(info["installable"])
+        self.assertEqual(info["sha256"], "")
+
+        info = _release_result(release("1.0.1"), "1.0.0")["info"]
+        self.assertTrue(info["installable"])
+        self.assertEqual(info["sha256"], "")
+
+    def test_source_race_picks_first_successful_probe(self):
+        def fake_probe(url, validator, timeout):
+            if "bad" in url:
+                return None
+            time.sleep(0.1 if ("slow" in url or "official" in url) else 0.01)
+            return 0.01
+
+        sources = ["https://official.example/a", "https://slow.example/a", "https://bad.example/a", "https://fast.example/a"]
+        with mock.patch.object(
+            updater_module,
+            "_probe_source",
+            side_effect=fake_probe,
+        ):
+            chosen = _fastest_source(sources, _looks_like_executable)
+        self.assertEqual(chosen, "https://fast.example/a")
+        self.assertEqual(
+            _source_candidates(sources, chosen),
+            [
+                "https://fast.example/a",
+                "https://slow.example/a",
+                "https://bad.example/a",
+                "https://official.example/a",
+            ],
+        )
 
 
 class ChangelogTests(unittest.TestCase):

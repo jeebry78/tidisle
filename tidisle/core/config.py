@@ -165,6 +165,8 @@ DEFAULTS: dict = {
         "auto_check": True,        # 启动后及每隔一段时间检查 GitHub Releases
         "auto_download": False,    # 发现新版本后在后台下载（默认关闭，安装前仍会提示）
         "check_interval_h": 6,     # 后台检查间隔（小时），0 = 只检查一次
+        "accelerate": True,        # 检查或下载 GitHub 更新时自动尝试加速镜像
+        "mirrors": [],             # 自定义加速前缀（https://.../）；留空使用内置镜像列表
     },
     "launcher": default_launcher_items(),
 }

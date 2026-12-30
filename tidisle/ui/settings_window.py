@@ -1169,7 +1169,7 @@ class SettingsWindow(QtWidgets.QDialog):
     def _build_update_page(self):
         area, lay = self._make_page(
             "更新",
-            "通过 GitHub Releases 获取新版本。下载后先校验 SHA-256，再重启安装。",
+            "通过 GitHub Releases 获取新版本。自动测速选择可用的加速通道，下载后校验 SHA-256 再重启安装。",
         )
         up = self.updater
         self.btn_check_update = _AccentButton("检查更新", G.REFRESH)
@@ -1179,6 +1179,8 @@ class SettingsWindow(QtWidgets.QDialog):
         self.sw_auto_check.toggled.connect(self._on_auto_check_toggled)
         self.sw_auto_download = Switch(bool(cfg.get("update.auto_download", False)))
         self.sw_auto_download.toggled.connect(self._on_auto_download_toggled)
+        self.sw_accelerate = Switch(bool(cfg.get("update.accelerate", True)))
+        self.sw_accelerate.toggled.connect(self._on_accelerate_toggled)
 
         self._row_auto_download = SettingRow(
             G.DOWN,
@@ -1195,6 +1197,12 @@ class SettingsWindow(QtWidgets.QDialog):
             ),
             SettingRow(G.BELL, "自动检查更新", "", self.sw_auto_check),
             self._row_auto_download,
+            SettingRow(
+                G.GLOBE,
+                "GitHub 下载加速",
+                "自动测速并尝试可用的加速通道；关闭后仅从 GitHub 官方下载",
+                self.sw_accelerate,
+            ),
         ])
         if not up.can_install:
             self._row_auto_download.hide()
@@ -1617,6 +1625,9 @@ class SettingsWindow(QtWidgets.QDialog):
 
     def _on_auto_download_toggled(self, checked: bool):
         cfg.set("update.auto_download", bool(checked))
+
+    def _on_accelerate_toggled(self, checked: bool):
+        cfg.set("update.accelerate", bool(checked))
         if checked and self.updater.can_install and self.updater.state == "available":
             self.updater.download()
 
